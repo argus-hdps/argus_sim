@@ -47,7 +47,8 @@ def test_each_ring_belongs_to_one_mount_type(a170r):
 
 
 def test_azimuth_offset_and_field():
-    assert LAYOUTS["A170r_1200"].az_offset_deg == LAYOUTS["A170r_1200-strips"].az_offset_deg == 90.0
+    # station bearing 0 = east, 90 = south; the sight line is at bearing + 180, so compass = bearing + 270
+    assert LAYOUTS["A170r_1200"].az_offset_deg == LAYOUTS["A170r_1200-strips"].az_offset_deg == 270.0
     assert LAYOUTS["A170r_1200"].fov_deg == LAYOUTS["A170r_1200-strips"].fov_deg == (3.252897, 2.442494)
 
 
@@ -81,3 +82,15 @@ def test_band_table_is_mirror_antisymmetric(a170r):
                 n_pairs += 1
                 assert band[int(t)] != band[int(ring["tel_id"][j[0]])]
     assert n_pairs == 2 * 598
+
+
+def test_south_station_points_north(a170r):
+    """A station south of the axis (bearing near 90) leans through the axis, so its sight line points north."""
+    raw = np.genfromtxt(
+        [line for line in open(files("argus_sim").joinpath("data", "layouts", LAYOUTS["A170r_1200"].filename)) if line.strip() and not line.startswith("#")],
+        delimiter=",",
+        names=True,
+    )
+    south = (np.abs(raw["az_deg"] - 90.0) < 45.0) & (raw["ring_n"] > 0)
+    assert south.sum() > 100
+    assert np.all(np.cos(np.radians(np.asarray(a170r["az"])[south])) > np.cos(np.radians(45.0)))

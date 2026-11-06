@@ -46,9 +46,9 @@ LAYOUTS = {
     "A170r_1200": RingLayoutSpec(
         name="A170r_1200",
         filename="A170r_1200_telescopes.csv",
-        # az_deg is the station bearing; the footprint is at frame az + 180, compass az + 90
-        # (as array_arrangement's fov_hits_xyz and tracking_matrix place it).
-        az_offset_deg=90.0,
+        # az_deg is the station bearing (0 = east, 90 = south); the sight line points to bearing az + 180,
+        # compass azimuth az + 270 (array_arrangement 551a968, after its tracking-axis fix).
+        az_offset_deg=270.0,
         fov_deg=(3.252897, 2.442494),
         description="canonical 1200-OTA layout, argus-hdps/array_arrangement 9206cc3",
         # E/W mirror-antisymmetric alternation table at 5% balance
@@ -57,7 +57,7 @@ LAYOUTS = {
     "A170r_1200-strips": RingLayoutSpec(
         name="A170r_1200-strips",
         filename="A170r_1200_telescopes.csv",
-        az_offset_deg=90.0,
+        az_offset_deg=270.0,
         fov_deg=(3.252897, 2.442494),
         description="A170r_1200 with the strip-rule band assignment (assign_filters), for comparison",
     ),
@@ -74,7 +74,7 @@ def load_ring_layout(path: str | None = None) -> tbl.Table:
         A key of :data:`LAYOUTS`, a path to a layout file, or None for
         :data:`DEFAULT_LAYOUT`.  Files are array_arrangement CSVs
         (``tel_id,subarray,ring_n,az_n,az_deg,...``; compass azimuth is
-        ``az_deg + 90``, as array_arrangement projects it).
+        ``az_deg + 270``, as array_arrangement states it from 551a968 on).
 
     Returns
     -------
@@ -105,7 +105,7 @@ def load_ring_layout(path: str | None = None) -> tbl.Table:
     zen = data["zen_deg"].astype(float)
     az_file = data["az_deg"].astype(float)
     rot = np.zeros(len(zen))
-    az_offset = 90.0 if spec is None else spec.az_offset_deg
+    az_offset = 270.0 if spec is None else spec.az_offset_deg
 
     table = tbl.Table(
         {

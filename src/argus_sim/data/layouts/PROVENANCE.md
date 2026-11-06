@@ -13,10 +13,11 @@ PROVENANCE: github.com/argus-hdps/array_arrangement @ 9206cc3b13236a4c9fda2b1164
 
 1200 OTAs in 22 rings (zenith distance 1.0-51.24 deg, pitch 2.392494 deg) on 8 subarrays, 4 mount types x 2
 (subarray = 2*type + parity; 133/133/151/151/159/159/157/157 OTAs). Each ring is split between the two mounts of one
-type at alternate stations. The camera field is 3.252897 deg (along the ring) x 2.442494 deg (radial). The file's
-`az_deg` is a station bearing, with the footprint at `az_deg + 180` in the generator's frame. With the generator's
-`fov_hits_xyz` and `tracking_matrix`, CSV azimuth A falls at compass azimuth A + 90 with the polar axis at north, so
-the loader adds 90 deg.
+type at alternate stations. The camera field is 3.252897 deg (along the ring) x 2.442494 deg (radial). The file's `az_deg` is a station bearing (0 = east, 90 = south). Every sight line points to bearing
+`az_deg + 180`, i.e. compass azimuth `az_deg + 270` (north 0, east 90), as array_arrangement states from 551a968 on. The
+loader adds 270 deg. Versions of this package before the fix added 90 deg, read from the generator at 9206cc3, whose tracking axis
+put the pole toward the south (fixed upstream in 551a968). The footprint is invariant under that 180-deg rotation, but which
+OTA sits where is not: 49% of positions change band and mount.
 
 The layout is registered as `A170r_1200` (the default) with the band table below. `A170r_1200-strips` is the same
 layout with bands assigned by the strip rule.
