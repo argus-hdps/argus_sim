@@ -1,7 +1,7 @@
 # Layout Data Provenance
 
 The default ring layout is `A170r_1200` (`A170r_1200_telescopes.csv`, band table
-`A170r_1200_bands_alt5_2026-09-23.csv`). Registry: `argus_sim.ring_layout.LAYOUTS`.
+`A170r_1200_bands_alt5_2026-11-06.csv`). Registry: `argus_sim.ring_layout.LAYOUTS`.
 
 ## A170r_1200_telescopes.csv (array layout)
 
@@ -22,7 +22,19 @@ OTA sits where is not: 49% of positions change band and mount.
 The layout is registered as `A170r_1200` (the default) with the band table below. `A170r_1200-strips` is the same
 layout with bands assigned by the strip rule.
 
-## A170r_1200_bands_alt5_2026-09-23.csv (A170r_1200 band table)
+## A170r_1200_bands_alt5_2026-11-06.csv (A170r_1200 band table, default)
+
+sha256 e4227b31dc529fd76d7f53bf7670e1277e37ee52e4ab81af5dcc141bc5d1cc35; 600 OTAs in beta (`b`) and 600 in rho. Re-optimised on 2026-11-06 after the compass-azimuth fix, with
+language (e) of the 2026-09-23 study (annealing over flips of the 598 E/W twin pairs, 16 starts x 64M steps, 5% dec-line
+tolerance) on the array-frame transition model at the McDonald latitude (30.6716). Array-frame alternation 0.8493 (upper
+bound 0.9608); the exact coverage engine gives 0.8494 over one summer season (2026-06-01 + 91 nights), against 0.6528 for
+the strip rule and 0.5776 for the 2026-09-23 table in the corrected placement. Every twin pair carries opposite bands, so
+every 0.5-deg dec line is balanced exactly, or to 3.7% on the lines of ring 0. 588 of the 1,200 OTAs differ from the
+2026-09-23 table.
+
+## A170r_1200_bands_alt5_2026-09-23.csv (superseded A170r_1200 band table)
+
+Optimised for the pre-fix (+90 deg) placement; kept because stores built before 2026-11-06 record it.
 
 sha256 1a380a9bf8bcb48309572cb43a1063208562e1dd8e5fd841200e37f0daa431ba; 600 OTAs in beta (`b`) and 600 in rho. The
 header comments were updated on 2026-10-21 to use the name beta instead of the old `g`; the data rows are unchanged. Stores built

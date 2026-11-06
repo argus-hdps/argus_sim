@@ -51,8 +51,8 @@ LAYOUTS = {
         az_offset_deg=270.0,
         fov_deg=(3.252897, 2.442494),
         description="canonical 1200-OTA layout, argus-hdps/array_arrangement 9206cc3",
-        # E/W mirror-antisymmetric alternation table at 5% balance
-        band_table="A170r_1200_bands_alt5_2026-09-23.csv",
+        # E/W mirror-antisymmetric alternation table at 5% balance, re-optimised for the corrected compass azimuth
+        band_table="A170r_1200_bands_alt5_2026-11-06.csv",
     ),
     "A170r_1200-strips": RingLayoutSpec(
         name="A170r_1200-strips",

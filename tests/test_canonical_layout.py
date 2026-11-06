@@ -67,7 +67,7 @@ def _cradle(layout, options):
 def test_default_uses_its_band_table():
     cp = _cradle(None, ["beta", "rho", "beta", "rho"])
     f = np.asarray(cp.cam_pointings["filter"])
-    assert cp.band_assignment == "table:A170r_1200_bands_alt5_2026-09-23.csv"
+    assert cp.band_assignment == "table:A170r_1200_bands_alt5_2026-11-06.csv"
     assert ((f == "beta").sum(), (f == "rho").sum()) == (600, 600)
 
 
@@ -91,7 +91,7 @@ def test_provenance_names_band_assignment():
     old = list(c.filter_strategy.options)
     try:
         c.filter_strategy.options = ["beta", "rho", "beta", "rho"]
-        assert layout_state()["band_assignment"] == "table:A170r_1200_bands_alt5_2026-09-23.csv"
+        assert layout_state()["band_assignment"] == "table:A170r_1200_bands_alt5_2026-11-06.csv"
         c.filter_strategy.options = ["beta", "beta", "rho"]
         assert layout_state()["band_assignment"] == "strips"
     finally:
