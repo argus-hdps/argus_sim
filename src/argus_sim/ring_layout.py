@@ -61,6 +61,14 @@ LAYOUTS = {
         fov_deg=(3.252897, 2.442494),
         description="A170r_1200 with the strip-rule band assignment (assign_filters), for comparison",
     ),
+    "A170r_1200-b2r1": RingLayoutSpec(
+        name="A170r_1200-b2r1",
+        filename="A170r_1200_telescopes.csv",
+        az_offset_deg=270.0,
+        fov_deg=(3.252897, 2.442494),
+        description="A170r_1200 with a 2:1 beta:rho alternation table (800 beta / 400 rho), for comparison",
+        band_table="A170r_1200_bands_b2r1_2026-11-08.csv",
+    ),
 }
 DEFAULT_LAYOUT = "A170r_1200"
 
@@ -301,7 +309,11 @@ def load_band_table(path: str) -> dict[int, str]:
 
 
 def table_applies(options: list[str]) -> bool:
-    """Return whether a two-class band table applies: it encodes a 1:1 split, so only a two-band equal cycle."""
+    """Return whether a two-class band table applies: only to a two-band equal cycle.
+
+    The cycle then only names the two bands; the table itself sets the split (1:1 for the default, 2:1 for
+    ``A170r_1200-b2r1``).
+    """
     names = list(dict.fromkeys(options))
     return len(names) == 2 and options.count(names[0]) == options.count(names[1])
 

@@ -20,7 +20,7 @@ put the pole toward the south (fixed upstream in 551a968). The footprint is inva
 OTA sits where is not: 49% of positions change band and mount.
 
 The layout is registered as `A170r_1200` (the default) with the band table below. `A170r_1200-strips` is the same
-layout with bands assigned by the strip rule.
+layout with bands assigned by the strip rule. `A170r_1200-b2r1` is the same layout with the 2:1 comparison table below.
 
 ## A170r_1200_bands_alt5_2026-11-06.csv (A170r_1200 band table, default)
 
@@ -31,6 +31,18 @@ bound 0.9608); the exact coverage engine gives 0.8494 over one summer season (20
 the strip rule and 0.5776 for the 2026-09-23 table in the corrected placement. Every twin pair carries opposite bands, so
 every 0.5-deg dec line is balanced exactly, or to 3.7% on the lines of ring 0. 588 of the 1,200 OTAs differ from the
 2026-09-23 table.
+
+## A170r_1200_bands_b2r1_2026-11-08.csv (2:1 comparison table, layout `A170r_1200-b2r1`)
+
+sha256 67a3c23ff7b67bbc68e29075dd978a93db02da29935861faf0d36f563df5f6e0; 800 OTAs in beta (`b`) and 400 in rho. A
+comparison design for a 2:1 beta:rho split, not the default. Optimised on 2026-11-08 on the same array-frame transition
+model and McDonald latitude as the default table: free per-OTA annealing over beta/rho swap moves (16 starts x 64M
+steps) maximising alternation subject to a beta share of 2/3 on every constrained 0.5-deg dec line to 5% (relative).
+Eight edge lines (dec -22.0, -21.5 and 80.0-83.0, 0.4% of the line area) are covered by 2-10 OTAs and cannot reach 5%;
+their tolerance is the best joint split of those OTAs (exhaustive) plus 0.5%, up to 26% on the two northernmost lines.
+Array-frame alternation 0.7166 (upper bound 0.9608; the 1:1 default reaches 0.8493); the exact coverage engine gives
+0.7166 over one summer season (2026-06-01 + 91 nights), a beta share of exposures of 0.6667, and 96.6% of the
+exposure-weighted tile area within 10% of the 2/3 share (93.3% for the 1:1 default against 1/2).
 
 ## A170r_1200_bands_alt5_2026-09-23.csv (superseded A170r_1200 band table)
 

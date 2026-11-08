@@ -10,6 +10,7 @@ from argus_sim.ring_layout import LAYOUTS, load_ring_layout, subarray_members
 
 A170R_SHA256 = "0d2b3154541c5f083e57e8183756696cb234ff8e3e8e660bcf8eb4c045b8c9d1"
 BANDS_SHA256 = "e4227b31dc529fd76d7f53bf7670e1277e37ee52e4ab81af5dcc141bc5d1cc35"
+B2R1_SHA256 = "67a3c23ff7b67bbc68e29075dd978a93db02da29935861faf0d36f563df5f6e0"
 
 
 @pytest.fixture(scope="module")
@@ -63,6 +64,18 @@ def test_is_the_default_with_its_band_table(a170r):
     assert set(table) == set(int(t) for t in a170r["tel_id"])
     assert sum(v == "b" for v in table.values()) == 600
     assert LAYOUTS["A170r_1200-strips"].band_table is None
+
+
+def test_b2r1_table_is_two_to_one(a170r):
+    from argus_sim.ring_layout import load_band_table
+
+    lay = load_ring_layout("A170r_1200-b2r1")
+    assert LAYOUTS["A170r_1200-b2r1"].az_offset_deg == 270.0
+    path = files("argus_sim").joinpath("data", "layouts", LAYOUTS["A170r_1200-b2r1"].band_table)
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == B2R1_SHA256
+    table = load_band_table(lay.meta["band_table"])
+    assert set(table) == set(int(t) for t in a170r["tel_id"])
+    assert sum(v == "b" for v in table.values()) == 800
 
 
 def test_band_table_is_mirror_antisymmetric(a170r):
