@@ -22,6 +22,7 @@ from .observatory import (
     seasonal_seeing_params,
     seeing_at_airmass,
 )
+from .psf_assignment import build_ota_sharpness, seeing_bracket
 from .spectral_sky import build_band_params, signal_throughput
 
 if TYPE_CHECKING:
@@ -95,10 +96,7 @@ def sharpness_at(table, field_angle_deg, seeing_arcsec) -> np.ndarray:
     se = np.atleast_1d(np.asarray(seeing_arcsec, np.float64))
     fa, se = np.broadcast_arrays(fa, se)
     ia = np.searchsorted((angles[1:] + angles[:-1]) / 2, fa) if len(angles) > 1 else np.zeros(fa.shape, int)
-    lg = np.log(grid)
-    ls = np.log(np.clip(se, grid[0], grid[-1]))
-    j = np.clip(np.searchsorted(lg, ls) - 1, 0, len(lg) - 2)
-    f = (ls - lg[j]) / (lg[j + 1] - lg[j])
+    j, f = seeing_bracket(grid, se)
     lS = np.log(S)
     return np.exp((1 - f) * lS[ia, j] + f * lS[ia, j + 1])
 
@@ -554,9 +552,18 @@ class Survey:
         if solar is None:
             solar = np.full(len(t_first), cfg.observatory.solar_activity)
         tables = self.sharpness_tables()  # built before the fork and handed to every worker
+        layout = Layout.from_config()
+        # Per-OTA tables (psf_assignment_path) replace the per-band ones for the covering pairs; the workers' per-row
+        # photometry keeps the per-band tables.  Built (or read from the cache) before CUDA is initialised.
+        ota_tab = (
+            build_ota_sharpness(cfg, layout, SEEING_TABLE_ARCSEC, PIXEL_PHASES)
+            if cfg.telescope.psf_assignment_path
+            else None
+        )
+        signs = np.asarray(cfg.telescope.psf_sensor_signs, np.float64) * cfg.telescope.focal_length
         pool = mp.Pool(cfg.nproc, initializer=_init_worker, initargs=(None, cfg, tables), maxtasksperchild=200)
         try:
-            eng = TansegCoverage(Layout.from_config(), backend="auto")
+            eng = TansegCoverage(layout, backend="auto")
             xp = eng.xp
             gpu = {"peak_used": 0, "total": None}
 
@@ -683,7 +690,15 @@ class Survey:
                     )
                     # Full-system weight per covering pair: T^2 x sharpness / B, the sharpness at the
                     # pair's own field angle in its OTA and at the seeing at the tile's airmass (zenith draw x X^0.6).
-                    fa_full, fa_part = (h(a) for a in eng.pair_field_angles(p, R))
+                    # With per-OTA tables: on the pair's OTA's own table, at its sensor position (mm).
+                    if ota_tab is None:
+                        fa_full, fa_part = (h(a) for a in eng.pair_field_angles(p, R))
+                    else:
+                        (fa_full, xf, yf), (fa_part, xq, yq) = (
+                            tuple(h(a) for a in side) for side in eng.pair_field_angles(p, R, sensor=True)
+                        )
+                        sensor = ((xf * signs[0], yf * signs[1]), (xq * signs[0], yq * signs[1]))
+                        otas = (h(p.full_ota), h(p.part_ota))
                     fb, pb = h(eng.ota_band[p.full_ota]), h(eng.ota_band[p.part_ota])
                     fr_h, pr_h = h(p.full_row), h(p.part_row)
                     pair_noise = (np.full(len(fr_h), np.nan), np.full(len(pr_h), np.nan))
@@ -697,7 +712,11 @@ class Survey:
                         ws = []
                         for k, (rows_p, sel_b, fa) in enumerate(((fr_h, fb == b, fa_full), (pr_h, pb == b, fa_part))):
                             pos = np.searchsorted(rb_h, rows_p[sel_b])
-                            sh_ = sharpness_at(tables[band], fa[sel_b], seeing_row[pos])
+                            if ota_tab is None:
+                                sh_ = sharpness_at(tables[band], fa[sel_b], seeing_row[pos])
+                            else:
+                                sx, sy = sensor[k]
+                                sh_ = ota_tab.lookup(otas[k][sel_b], fa[sel_b], sx[sel_b], sy[sel_b], seeing_row[pos])
                             ok = B[pos] > 0
                             w = np.where(ok, T[pos] ** 2 * sh_ / np.where(ok, B[pos], 1.0), 0.0)
                             pair_noise[k][sel_b] = np.sqrt(B[pos] / sh_)
@@ -752,6 +771,9 @@ class Survey:
             "psf_model": cfg.telescope.psf_model,
             "psf_fits_path": cfg.telescope.psf_fits_path,
             "ee50_profile_path": cfg.telescope.ee50_profile_path,
+            "psf_assignment_path": cfg.telescope.psf_assignment_path,
+            "psf_sensor_signs": list(cfg.telescope.psf_sensor_signs),
+            "psf_sharpness_key": None if ota_tab is None else ota_tab.key,
             "transparency_prior": {
                 "dist": transparency_prior(DEFAULT_RATCHET_PRIORS).dist,
                 **transparency_prior(DEFAULT_RATCHET_PRIORS).params,
@@ -963,6 +985,8 @@ class Survey:
             )
         if cfg.survey.coverage != "moc":
             raise ValueError(f"survey.coverage must be 'exact' or 'moc', not {cfg.survey.coverage!r}")
+        if cfg.telescope.psf_assignment_path:
+            raise ValueError("telescope.psf_assignment_path needs survey.coverage = 'exact'")
         args = [
             (
                 ratchet_num,

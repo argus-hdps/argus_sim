@@ -142,6 +142,24 @@ def test_backends_agree(layout, ratchet):
         assert np.array_equal(getattr(a, k), _h(getattr(b, k)))
 
 
+def test_pair_sensor_offsets(engine, one, ratchet):
+    # the sensor offsets are the field angle's gnomonic components, inside the field, with the angle unchanged
+    t, th, _ = ratchet
+    R = icrs_to_array_rotation(t, th)
+    plain = engine.pair_field_angles(one, R)
+    full, part = engine.pair_field_angles(one, R, sensor=True)
+    for a, (b, xi, eta) in zip(plain, (full, part)):
+        a, b, xi, eta = map(_h, (a, b, xi, eta))
+        np.testing.assert_array_equal(a, b)
+        np.testing.assert_allclose(np.degrees(np.arctan(np.hypot(xi, eta))), a, atol=1e-9)
+    _, xi, eta = map(_h, full)
+    assert (np.abs(xi) <= engine.tl).all() and (np.abs(eta) <= engine.ts).all()  # tile centres of FULL pairs
+    # FULL tile centres reach to within half a tile of the edges, and xi runs past the short half-width: xi is long
+    edge = 2 * engine.tile_half_tan
+    assert np.abs(xi).max() > engine.tl - edge and np.abs(eta).max() > engine.ts - edge
+    assert np.abs(xi).max() > engine.ts
+
+
 def test_same_band_looks_add(layout):
     eng = TansegCoverage(layout, backend="numpy", dec_range=(30.0, 31.0))
     acc = MinipixAccumulator(eng, None)

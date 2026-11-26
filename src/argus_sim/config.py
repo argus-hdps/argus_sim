@@ -116,6 +116,20 @@ class TelescopeUnit:
     # changes with worse optics.
     ee50_profile_path: Optional[str] = None
     randomize_pixel_phase: bool = False
+    # Optional CSV (tel_id, band, psf_path) giving every OTA of the layout its own delivered-PSF table (exact engine
+    # only; see psf_assignment).  Each band must match the layout's band for that tel_id.  Unset: every OTA uses
+    # psf_fits_path.
+    psf_assignment_path: Optional[str] = None
+    # Signs taking the OTA frame's (along-ring, radial) gnomonic offsets to the tables' (X_MM, Y_MM) sensor axes.
+    psf_sensor_signs: List[int] = dataclasses.field(default_factory=lambda: [1, 1])
+    # Per-OTA sharpness tables, built once per assignment and reused while it and its PSF files are unchanged.
+    # Unset: <psf_assignment_path>.sharpness.npz.
+    psf_sharpness_cache: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        """Check the PSF sensor signs on construction."""
+        if len(self.psf_sensor_signs) != 2 or any(s not in (1, -1) for s in self.psf_sensor_signs):
+            raise ConfigException(f"psf_sensor_signs must be two of +1/-1, got {self.psf_sensor_signs}.")
 
     @property
     def plate_scale(self) -> float:

@@ -47,3 +47,23 @@ def survey(args) -> None:
 
 
 main.add_command(survey)
+
+
+@click.command(
+    "psf-tables",
+    short_help="Assign per-OTA PSF tables to a layout, or build a run's per-OTA sharpness cache",
+    context_settings={"ignore_unknown_options": True, "help_option_names": []},
+    add_help_option=False,
+)
+@click.argument("args", nargs=-1, type=click.UNPROCESSED)
+def psf_tables(args) -> None:
+    """``asim psf-tables make ...`` or ``asim psf-tables build``; see ``asim psf-tables --help``.
+
+    Arguments are handled by :func:`argus_sim.psf_assignment.main`.
+    """
+    from .psf_assignment import main as run
+
+    run(list(args))
+
+
+main.add_command(psf_tables)

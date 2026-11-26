@@ -167,11 +167,12 @@ class TansegCoverage:
             n_tiles_in_view=int(len(rows)),
         )
 
-    def pair_field_angles(self, p: RatchetPairs, R) -> tuple[object, object]:
+    def pair_field_angles(self, p: RatchetPairs, R, sensor: bool = False) -> tuple[object, object]:
         """Field angle (deg from the OTA's optical axis) of each covering pair.
 
         The point is the tile centre for FULL pairs and the centroid of the covered minipixes for PARTIAL pairs.
-        R is the ratchet's ICRS -> array rotation.
+        R is the ratchet's ICRS -> array rotation.  With ``sensor``, each side is ``(angle, xi, eta)`` with the
+        point's gnomonic offsets (tangents) along the OTA's along-ring (long) and radial (short) axes.
         """
         xp = self.xp
         Rx = xp.asarray(R)
@@ -192,13 +193,18 @@ class TansegCoverage:
 
         def angle(rows, ota, mask=None):
             if len(rows) == 0:
-                return xp.zeros(0, xp.float64)
+                z = xp.zeros(0, xp.float64)
+                return (z, z, z) if sensor else z
             P = self.T[rows] @ Rx.T
             if mask is not None:
                 mx, my = centroid(mask)
                 P = P + mx[:, None] * (self.E[rows] @ Rx.T) + my[:, None] * (self.N[rows] @ Rx.T)
                 P = P / xp.linalg.norm(P, axis=-1, keepdims=True)
-            return xp.degrees(xp.arccos(xp.clip((P * self.C[ota]).sum(-1), -1.0, 1.0)))
+            d = (P * self.C[ota]).sum(-1)
+            a = xp.degrees(xp.arccos(xp.clip(d, -1.0, 1.0)))
+            if not sensor:
+                return a
+            return a, (P * self.et[ota]).sum(-1) / d, (P * self.er[ota]).sum(-1) / d
 
         return angle(p.full_row, p.full_ota), angle(p.part_row, p.part_ota, p.part_mask)
 

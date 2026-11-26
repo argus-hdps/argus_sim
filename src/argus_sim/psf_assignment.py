@@ -1,0 +1,278 @@
+"""Per-OTA delivered PSFs: the assignment CSV, per-OTA sharpness tables and their lookup.
+
+An assignment gives every OTA of a layout its own PSF table (a FITS file in DeliveredPSF's format) for the OTA's
+band.  The exact engine then evaluates each covering pair's sharpness on its own OTA's table: at the pair's sensor
+position (the nearest tabulated X_MM, Y_MM) when the table carries positions, else at its field angle (the nearest
+THETA, as the single-table path does).  Per OTA, sharpness is tabulated over the table's rows and the survey's seeing
+grid and averaged over the pixel phases, the same stamps survey.build_sharpness_tables makes for one table per band.
+
+The CSV has columns ``tel_id, band, psf_path``; a relative ``psf_path`` is relative to the CSV's directory.  Every
+OTA of the layout needs exactly one row, with the layout's band for that tel_id.
+
+    asim psf-tables make LAYOUT PSF_DIR OUT.csv [--seed N] [--options beta,rho,beta,rho]
+    asim psf-tables build                 # in a run directory: build its sharpness cache
+"""
+
+from __future__ import annotations
+
+import csv
+import dataclasses
+import hashlib
+import json
+import math
+import multiprocessing as mp
+import os
+from pathlib import Path
+
+import numpy as np
+
+from . import get_logger
+from .config import ConfigException
+from .psf import DeliveredPSF
+
+log = get_logger(__name__)
+
+CACHE_VERSION = 1
+
+
+def load_psf_assignment(path: str | Path) -> dict[int, tuple[str, str]]:
+    """Read an assignment CSV: ``{tel_id: (band, psf_path)}``, relative paths resolved against the CSV's directory."""
+    base = Path(path).resolve().parent
+    out: dict[int, tuple[str, str]] = {}
+    with open(path, newline="") as f:
+        for rec in csv.DictReader(f):
+            tid = int(rec["tel_id"])
+            if tid in out:
+                raise ConfigException(f"PSF assignment {path}: tel_id {tid} is listed twice.")
+            p = Path(rec["psf_path"].strip())
+            out[tid] = (rec["band"].strip(), str(p if p.is_absolute() else base / p))
+    return out
+
+
+def assigned_tables(layout, assignment: dict[int, tuple[str, str]]) -> list[str]:
+    """PSF path of each OTA, in layout row order; raises unless the assignment covers the layout band for band."""
+    tel_ids = [int(t) for t in layout.tel_id]
+    missing = sorted(set(tel_ids) - set(assignment))
+    extra = sorted(set(assignment) - set(tel_ids))
+    wrong = [
+        (t, assignment[t][0], str(b))
+        for t, b in zip(tel_ids, layout.band)
+        if t in assignment and assignment[t][0] != str(b)
+    ]
+    problems = []
+    if missing:
+        problems.append(f"{len(missing)} OTAs have no table (tel_id {missing[:5]}...)")
+    if extra:
+        problems.append(f"{len(extra)} tel_ids are not in layout {layout.name} ({extra[:5]}...)")
+    if wrong:
+        problems.append(f"{len(wrong)} bands differ from the layout's (tel_id, assigned, layout: {wrong[:3]}...)")
+    if problems:
+        raise ConfigException("PSF assignment does not match the layout: " + "; ".join(problems) + ".")
+    return [assignment[t][1] for t in tel_ids]
+
+
+def make_psf_assignment(layout, psf_paths, seed: int = 0) -> list[tuple[int, str, str]]:
+    """Assign tables to the layout's OTAs: per band, a random permutation of ``psf_paths`` over its OTAs.
+
+    The bands draw independent permutations, so a file's beta and rho rows go to different OTAs.  A band with more
+    OTAs than files takes further permutations, so each file is used at most ceil(n_ota / n_files) times.
+    Returns ``(tel_id, band, psf_path)`` rows in tel_id order.
+    """
+    files = sorted(str(p) for p in psf_paths)
+    if not files:
+        raise ValueError("no PSF tables to assign")
+    rng = np.random.default_rng(seed)
+    rows = []
+    for band in sorted(set(str(b) for b in layout.band)):
+        tids = np.sort(np.asarray(layout.tel_id)[np.asarray(layout.band) == band])
+        reps = math.ceil(len(tids) / len(files))
+        pick = np.concatenate([rng.permutation(files) for _ in range(reps)])[: len(tids)]
+        if reps > 1:
+            log.info(f"{band}: {len(tids)} OTAs from {len(files)} tables, each table used up to {reps} times")
+        rows += [(int(t), band, str(f)) for t, f in zip(tids, pick)]
+    return sorted(rows)
+
+
+def write_psf_assignment(rows, path: str | Path) -> None:
+    """Write ``(tel_id, band, psf_path)`` rows as an assignment CSV."""
+    with open(path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["tel_id", "band", "psf_path"])
+        w.writerows(rows)
+
+
+def seeing_bracket(grid, seeing) -> tuple[np.ndarray, np.ndarray]:
+    """Lower grid index and log-linear weight of each seeing on ``grid`` (clipped to the grid)."""
+    lg = np.log(grid)
+    ls = np.log(np.clip(seeing, grid[0], grid[-1]))
+    j = np.clip(np.searchsorted(lg, ls) - 1, 0, len(lg) - 2)
+    return j, (ls - lg[j]) / (lg[j + 1] - lg[j])
+
+
+@dataclasses.dataclass
+class OtaSharpness:
+    """Per-OTA sharpness tables, rows padded to the longest table (layout row order)."""
+
+    tel_id: np.ndarray  # (n_ota,)
+    theta: np.ndarray  # (n_ota, n_pos) deg, NaN padding
+    xy: np.ndarray  # (n_ota, n_pos, 2) mm, NaN where a table has no positions or for padding
+    log_sharpness: np.ndarray  # (n_ota, n_pos, n_seeing)
+    seeing: np.ndarray  # (n_seeing,) arcsec
+    key: str
+
+    def __post_init__(self) -> None:
+        """Precompute the radial lookup's midpoints and which OTAs look up in 2-D."""
+        self.has_xy = ~np.isnan(self.xy[:, 0, 0])
+        mids = (self.theta[:, 1:] + self.theta[:, :-1]) / 2
+        self._mids = np.where(np.isnan(mids), np.inf, mids)
+
+    def lookup(self, ota, angle_deg, x_mm, y_mm, seeing_arcsec) -> np.ndarray:
+        """Sharpness of each pair on its OTA's table at its sensor position (or field angle) and seeing."""
+        ota = np.asarray(ota, np.intp)
+        ia = np.empty(len(ota), np.intp)
+        r = ~self.has_xy[ota]
+        if r.any():  # nearest THETA, as survey.sharpness_at: the count of midpoints below the angle
+            ia[r] = (np.asarray(angle_deg)[r, None] > self._mids[ota[r]]).sum(1)
+        if (~r).any():
+            q = ota[~r]
+            d2 = (self.xy[q, :, 0] - np.asarray(x_mm)[~r, None]) ** 2 + (
+                self.xy[q, :, 1] - np.asarray(y_mm)[~r, None]
+            ) ** 2
+            ia[~r] = np.argmin(np.where(np.isnan(d2), np.inf, d2), axis=1)
+        j, f = seeing_bracket(self.seeing, np.asarray(seeing_arcsec, np.float64))
+        return np.exp((1 - f) * self.log_sharpness[ota, ia, j] + f * self.log_sharpness[ota, ia, j + 1])
+
+    def save(self, path: str | Path) -> None:
+        """Write the tables to ``path`` (npz), atomically."""
+        tmp = f"{path}.tmp.npz"
+        np.savez(
+            tmp,
+            tel_id=self.tel_id,
+            theta=self.theta,
+            xy=self.xy,
+            log_sharpness=self.log_sharpness,
+            seeing=self.seeing,
+            key=self.key,
+        )
+        os.replace(tmp, path)
+
+    @classmethod
+    def load(cls, path: str | Path) -> OtaSharpness:
+        """Read tables written by :meth:`save`."""
+        with np.load(path) as z:
+            return cls(z["tel_id"], z["theta"], z["xy"], z["log_sharpness"], z["seeing"], str(z["key"]))
+
+
+def _table_sharpness(args):
+    """Rows (field angles, positions or None, sharpness (n_pos, n_seeing)) of one file's band."""
+    path, band, psf_kwargs, seeings, phases = args
+    psf = DeliveredPSF(path, **psf_kwargs)
+    if band not in psf.bands:
+        raise ConfigException(f"{path} has no {band} rows (bands {psf.bands}).")
+    theta = psf.field_angles(band)
+    S = np.stack([psf.sharpness_grid(band, i, seeings, phases) for i in range(len(theta))])
+    return theta, psf.sensor_positions(band), S
+
+
+def _cache_key(paths, bands, tel_ids, psf_kwargs, seeings, phases) -> str:
+    stat = {p: (os.stat(p).st_size, os.stat(p).st_mtime_ns) for p in set(paths)}
+    blob = dict(
+        version=CACHE_VERSION,
+        rows=[(int(t), b, p, *stat[p]) for t, b, p in zip(tel_ids, bands, paths)],
+        psf=psf_kwargs,
+        seeing=[float(s) for s in seeings],
+        phases=[list(map(float, ph)) for ph in phases],
+    )
+    return hashlib.sha256(json.dumps(blob, sort_keys=True).encode()).hexdigest()
+
+
+def build_ota_sharpness(cfg, layout, seeings, phases, nproc: int | None = None) -> OtaSharpness:
+    """Per-OTA sharpness tables for ``cfg.telescope.psf_assignment_path`` on ``layout``.
+
+    Reuses the cache (``psf_sharpness_cache``, default ``<assignment>.sharpness.npz``) while the assignment, its
+    files, the PSF sampling and the seeing grid are unchanged; otherwise builds the tables on ``nproc`` processes
+    (one job per distinct file and band) and rewrites the cache.  Call it before CUDA is initialised: it forks.
+    """
+    tel = cfg.telescope
+    if tel.psf_model != "delivered":
+        raise ConfigException("psf_assignment_path needs psf_model = 'delivered'.")
+    if tel.ee50_profile_path:
+        raise ConfigException(
+            "ee50_profile_path broadens the single PSF table; it does not apply with psf_assignment_path."
+        )
+    paths = assigned_tables(layout, load_psf_assignment(tel.psf_assignment_path))
+    bands = [str(b) for b in layout.band]
+    psf_kwargs = dict(
+        plate_scale=float(tel.plate_scale),
+        pixel_size=float(tel.pixel_size),
+        n_pixels_x=int(tel.n_pixels_x),
+        n_pixels_y=int(tel.n_pixels_y),
+        stamp_size=int(cfg.survey.stamp_size),
+    )
+    key = _cache_key(paths, bands, layout.tel_id, psf_kwargs, seeings, phases)
+    cache = tel.psf_sharpness_cache or f"{tel.psf_assignment_path}.sharpness.npz"
+    if os.path.exists(cache):
+        tab = OtaSharpness.load(cache)
+        if tab.key == key:
+            log.info(f"Per-OTA PSF sharpness from {cache} ({len(tab.tel_id)} OTAs)")
+            return tab
+        log.info(f"{cache} is for a different assignment or grid; rebuilding")
+
+    jobs = list(dict.fromkeys(zip(paths, bands)))
+    log.info(f"Building per-OTA PSF sharpness: {len(jobs)} tables on {nproc or cfg.nproc} processes")
+    args = [(p, b, psf_kwargs, np.asarray(seeings), tuple(phases)) for p, b in jobs]
+    res = {}
+    with mp.Pool(nproc or cfg.nproc) as pool:
+        for k, r in enumerate(pool.imap(_table_sharpness, args)):
+            res[jobs[k]] = r
+            if (k + 1) % 100 == 0 or k + 1 == len(jobs):
+                log.info(f"  {k + 1}/{len(jobs)} tables")
+
+    n_pos = max(len(r[0]) for r in res.values())
+    n = len(paths)
+    theta = np.full((n, n_pos), np.nan)
+    xy = np.full((n, n_pos, 2), np.nan)
+    logS = np.zeros((n, n_pos, len(seeings)))
+    for i, job in enumerate(zip(paths, bands)):
+        t, pos, S = res[job]
+        theta[i, : len(t)] = t
+        if pos is not None:
+            xy[i, : len(t)] = pos
+        logS[i, : len(t)] = np.log(S)
+    tab = OtaSharpness(np.asarray(layout.tel_id), theta, xy, logS, np.asarray(seeings, np.float64), key)
+    tab.save(cache)
+    log.info(f"Wrote {cache}")
+    return tab
+
+
+def main(argv=None) -> None:
+    """Command line: ``make`` an assignment for a layout, or ``build`` a config's sharpness cache."""
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="asim psf-tables", description=(__doc__ or "").split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    mk = sub.add_parser("make", help="assign the PSF tables in a directory to a layout's OTAs")
+    mk.add_argument("layout", help="registered ring layout, e.g. A170r_1200")
+    mk.add_argument("psf_dir", help="directory of PSF tables (psf_*.fits)")
+    mk.add_argument("out", help="assignment CSV to write")
+    mk.add_argument("--seed", type=int, default=0)
+    mk.add_argument("--options", default="beta,rho,beta,rho", help="filter cycle (filter_strategy.options)")
+    mk.add_argument("--pattern", default="psf_*.fits")
+    bd = sub.add_parser("build", help="build the per-OTA sharpness cache for the run directory's argussim.toml")
+    bd.add_argument("--nproc", type=int, default=None)
+    a = ap.parse_args(argv)
+
+    from .coverage_exact import Layout
+
+    if a.cmd == "make":
+        layout = Layout.from_config(a.layout, a.options.split(","))
+        files = sorted(Path(a.psf_dir).glob(a.pattern))
+        rows = make_psf_assignment(layout, [f.resolve() for f in files], seed=a.seed)
+        write_psf_assignment(rows, a.out)
+        print(f"{len(rows)} OTAs <- {len(files)} tables -> {a.out}")
+    else:
+        from . import c
+        from .survey import PIXEL_PHASES, SEEING_TABLE_ARCSEC
+
+        tab = build_ota_sharpness(c, Layout.from_config(), SEEING_TABLE_ARCSEC, PIXEL_PHASES, a.nproc)
+        print(f"{len(tab.tel_id)} OTAs, {int(tab.has_xy.sum())} with sensor positions, key {tab.key[:12]}")
