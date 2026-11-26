@@ -438,7 +438,9 @@ class DeliveredPSF:
 
     The file has one binary-table extension with columns ``BAND`` (the survey band, ``beta`` or ``rho``), ``THETA``
     (field angle from the optical axis, degrees) and ``PSF`` (the ``NPIX x NPIX`` image, flattened), and header
-    keywords ``OVERSAMP`` and ``NPIX``.
+    keywords ``OVERSAMP`` and ``NPIX``.  Optional columns ``X_MM`` and ``Y_MM`` give each row's sensor position
+    (mm from the sensor centre along its long and short axes); per-OTA tables use them for a 2-D lookup
+    (:mod:`argus_sim.psf_assignment`).
 
     Parameters
     ----------
@@ -492,21 +494,51 @@ class DeliveredPSF:
             bands = np.array([b.strip() for b in table["BAND"]])
             field_angles = np.array(table["THETA"], dtype=np.float64)
             self._images = np.array(table["PSF"], dtype=np.float64).reshape(len(bands), npix, npix)
+            names = table.columns.names
+            xy = (
+                np.stack([np.array(table["X_MM"], np.float64), np.array(table["Y_MM"], np.float64)], axis=1)
+                if "X_MM" in names and "Y_MM" in names
+                else None
+            )
         self._images /= self._images.sum(axis=(1, 2), keepdims=True)
         self._spacing = pixel_size / self._oversample
 
         self._band_index: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        self._band_xy: dict[str, np.ndarray | None] = {}
         for band_str in np.unique(bands):
             rows = np.where(bands == band_str)[0]
-            order = np.argsort(field_angles[rows])
+            order = np.argsort(field_angles[rows], kind="stable")
             self._band_index[band_str] = (field_angles[rows][order], rows[order])
+            self._band_xy[band_str] = None if xy is None else xy[rows[order]]
         unknown = sorted(set(ee50_profile or {}) - set(self._band_index))
         if unknown:
             raise ValueError(f"EE50 profile bands {unknown} are not in the PSF file (bands {sorted(self._band_index)})")
 
+    @property
+    def bands(self) -> list[str]:
+        """Bands in the file."""
+        return sorted(self._band_index)
+
     def field_angles(self, band: str) -> np.ndarray:
         """Tabulated field angles (degrees, increasing) for ``band``."""
         return np.asarray(self._band_index[band][0], dtype=np.float64)
+
+    def sensor_positions(self, band: str) -> np.ndarray | None:
+        """``(n, 2)`` sensor positions (mm) of ``band``'s rows in :meth:`field_angles` order, or None without them."""
+        return self._band_xy[band]
+
+    def sharpness_grid(self, band: str, index: int, seeings, pixel_phases) -> np.ndarray:
+        """Sharpness sum(stamp^2) of ``band``'s ``index``-th tabulated PSF at each seeing, averaged over the phases.
+
+        The same stamps as :meth:`with_seeing` at that row's field angle, with the seeing convolution done once per
+        seeing for all phases.
+        """
+        psf0 = self._optics(band, index)
+        out = np.empty(len(seeings))
+        for j, fwhm in enumerate(seeings):
+            psf = self._with_seeing_kernel(psf0, float(fwhm))
+            out[j] = np.mean([np.sum(self._bin_stamp(psf, self._phase_offsets(ph, None)) ** 2) for ph in pixel_phases])
+        return out
 
     @classmethod
     def from_config(cls, cfg: Config, **overrides) -> DeliveredPSF:
@@ -600,35 +632,55 @@ class DeliveredPSF:
         else:
             theta_deg = float(field_angle_deg)
         nearest_idx = int(np.argmin(np.abs(angles - theta_deg)))
-        psf = self._images[rows[nearest_idx]].copy()
-        spacing = self._spacing
-        ds = self._oversample
+        psf = self._optics(band, nearest_idx)
 
+        optical_hfd = _half_flux_diameter(psf, self._spacing) if return_optical_hfd else None
+
+        psf = self._with_seeing_kernel(psf, seeing)
+        stamp = self._bin_stamp(psf, self._phase_offsets(pixel_phase, _rng))
+
+        hfd = _half_flux_diameter(stamp, self.plate_scale)
+
+        if return_optical_hfd:
+            return stamp, hfd, optical_hfd
+        return stamp, hfd
+
+    def _optics(self, band: str, index: int) -> np.ndarray:
+        """Optics-only image of ``band``'s ``index``-th tabulated row, broadened to the EE50 profile if one is set."""
+        angles, rows = self._band_index[band]
+        psf = self._images[rows[index]].copy()
         profile = self.ee50_profile.get(band) if self.ee50_profile else None
         if profile is not None:
-            target_hfd = float(np.interp(float(angles[nearest_idx]), profile[0], profile[1]))
-            psf = _match_ee50(psf, spacing, target_hfd=target_hfd)
+            target_hfd = float(np.interp(float(angles[index]), profile[0], profile[1]))
+            psf = _match_ee50(psf, self._spacing, target_hfd=target_hfd)
+        return psf
 
-        optical_hfd = _half_flux_diameter(psf, spacing) if return_optical_hfd else None
-
+    def _with_seeing_kernel(self, psf: np.ndarray, seeing: float) -> np.ndarray:
+        """Convolve with Moffat seeing of FWHM ``seeing`` arcsec (none at 0) and renormalise."""
         if seeing > 0:
             fwhm_seeing_um = seeing * (self.pixel_size / self.plate_scale)
-            fwhm_seeing_px = fwhm_seeing_um / spacing
+            fwhm_seeing_px = fwhm_seeing_um / self._spacing
             kernel = _moffat_kernel_2d(fwhm_seeing_px)
             psf = fftconvolve(psf, kernel, mode="same")
             psf = np.maximum(psf, 0.0)
             psf /= psf.sum()
+        return psf
 
+    def _phase_offsets(self, pixel_phase, rng) -> tuple[int, int]:
+        """Sample offsets of the detector grid: from ``pixel_phase``, a random draw, or (0, 0)."""
+        ds = self._oversample
         if pixel_phase is not None:
-            offset_y = int(pixel_phase[0] * ds)
-            offset_x = int(pixel_phase[1] * ds)
-        elif self.randomize_pixel_phase:
-            offset_y = int(_rng.uniform(0, ds))
-            offset_x = int(_rng.uniform(0, ds))
-        else:
-            offset_y = 0
-            offset_x = 0
+            return int(pixel_phase[0] * ds), int(pixel_phase[1] * ds)
+        if self.randomize_pixel_phase:
+            offset_y = int(rng.uniform(0, ds))
+            offset_x = int(rng.uniform(0, ds))
+            return offset_y, offset_x
+        return 0, 0
 
+    def _bin_stamp(self, psf: np.ndarray, offsets: tuple[int, int]) -> np.ndarray:
+        """Bin to detector pixels at the sample offsets and cut a normalised stamp around the brightest pixel."""
+        ds = self._oversample
+        offset_y, offset_x = offsets
         psf = psf[offset_y:, offset_x:]
         ny = psf.shape[0] // ds
         nx = psf.shape[1] // ds
@@ -646,9 +698,4 @@ class DeliveredPSF:
         stamp = psf[y0:y1, x0:x1]
 
         stamp /= stamp.sum()
-
-        hfd = _half_flux_diameter(stamp, self.plate_scale)
-
-        if return_optical_hfd:
-            return stamp, hfd, optical_hfd
-        return stamp, hfd
+        return stamp
