@@ -134,6 +134,12 @@ class TelescopeUnit:
     jitter_rms_arcsec: float = 0.3
     jitter_axes: str = "both"
     dcr_sed: str = "blackbody:5772"
+    # Per-subarray mount errors under image_motion, drawn once from mount_seed: the polar axis tilted by up to
+    # polar_align_max_arcsec (uniform over the disk), and platform flexure moving each telescope's pointing along
+    # RA over a track by up to flexure_edge_arcsec at the platform's east or west edge, linearly across it.
+    polar_align_max_arcsec: float = 15.0
+    flexure_edge_arcsec: float = 5.0
+    mount_seed: int = 0
 
     def __post_init__(self) -> None:
         """Check the PSF sensor signs on construction."""

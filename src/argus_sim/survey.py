@@ -562,8 +562,9 @@ class Survey:
             else None
         )
         signs = np.asarray(cfg.telescope.psf_sensor_signs, np.float64) * cfg.telescope.focal_length
-        # Image motion within an exposure (chromatic refraction, drift against refraction, jitter): a blur per
-        # (tile, band) row from its sky position, looked up on the per-OTA tables' blur axes.
+        # Image motion within an exposure (chromatic refraction, drift against refraction and the mount's own
+        # polar tilt and platform flexure, jitter): a blur per covering pair from its sky position and OTA, looked
+        # up on the per-OTA tables' blur axes.
         motion = None
         if cfg.telescope.image_motion:
             if ota_tab is None:
@@ -726,8 +727,6 @@ class Survey:
                         band = eng.bands[b]
                         B, T, X = bkg_all[sl], tp_all[sl], X_all[sl]
                         seeing_row = seeing_at_airmass(res["seeing"], X)
-                        if motion is not None:
-                            blur_M, blur_m = motion.sigmas(band, alt_all[sl], az_all[sl], float(res["exptime_s"]))
                         ws = []
                         for k, (rows_p, sel_b, fa) in enumerate(((fr_h, fb == b, fa_full), (pr_h, pb == b, fa_part))):
                             pos = np.searchsorted(rb_h, rows_p[sel_b])
@@ -735,7 +734,17 @@ class Survey:
                                 sh_ = sharpness_at(tables[band], fa[sel_b], seeing_row[pos])
                             else:
                                 sx, sy = sensor[k]
-                                bl = (None, None) if motion is None else (blur_M[pos], blur_m[pos])
+                                bl = (
+                                    (None, None)
+                                    if motion is None
+                                    else motion.sigmas(
+                                        band,
+                                        alt_all[sl][pos],
+                                        az_all[sl][pos],
+                                        float(res["exptime_s"]),
+                                        otas[k][sel_b],
+                                    )
+                                )
                                 sh_ = ota_tab.lookup(
                                     otas[k][sel_b], fa[sel_b], sx[sel_b], sy[sel_b], seeing_row[pos], *bl
                                 )

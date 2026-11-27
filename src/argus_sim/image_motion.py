@@ -14,6 +14,17 @@ Three terms blur one exposure, each a 2-D distribution of image offsets on the s
 * drift: a uniform line of length |v| t_exp along the residual drift velocity v;
 * jitter: a Gaussian of RMS ``jitter_rms_arcsec`` per axis, on both axes or along the tracking (RA) axis only.
 
+Each of the eight subarrays is its own mount and platform, with its own errors (:class:`MountErrors`), drawn once
+from ``mount_seed`` and held for the survey:
+
+* polar alignment: the mount turns about an axis tilted from the pole by up to ``polar_align_max_arcsec``
+  (uniform over that disk), which adds -omega (eps x r) to the drift of every position r it tracks;
+* platform flexure: as the mount turns through a track, each telescope's pointing moves along RA by
+  F u over the track, with u its east-west position on its own platform (-1 west edge to +1 east edge, from the
+  layout's x_ft) and F the mount's edge amplitude, uniform within +/- ``flexure_edge_arcsec``.
+
+The ``optimal`` tracking rate is fitted per mount, to that mount's OTA centres with its own errors.
+
 Their covariances add.  :meth:`ImageMotion.sigmas` returns the major and minor axes (arcsec RMS) of the sum, which
 the per-OTA sharpness tables are tabulated over (psf_assignment), averaged over the kernel's orientation on the
 sensor: the build errors of each unit point in random directions, so the orientation of the blur relative to the
@@ -141,6 +152,79 @@ def residual_velocity(rate_ha, rate_dec, cosd, omega_deg_per_s) -> np.ndarray:
     return np.stack([(rate_ha - omega_deg_per_s) * 3600.0 * cosd, rate_dec], axis=-1)
 
 
+def _polar_terms(alt_deg, az_deg, lat_deg, eps_xy):
+    """Image drift (arcsec/s per deg/s of mount rate) from a mount axis tilted by ``eps_xy`` (radians, per point).
+
+    In the hour-angle frame (z the pole, x the meridian), a mount turning at omega about z + eps moves position r
+    by an extra omega (eps x r), so the image drifts by minus that, here projected on (HA, dec).
+    """
+    ha, dec = _altaz_to_hadec(alt_deg, az_deg, lat_deg)
+    h, d = np.radians(ha), np.radians(dec)
+    r = np.stack([np.cos(d) * np.cos(h), np.cos(d) * np.sin(h), np.sin(d)], axis=-1)
+    e = np.zeros_like(r)
+    e[..., :2] = eps_xy
+    w = np.cross(e, r)
+    e_h = np.stack([-np.sin(h), np.cos(h), np.zeros_like(h)], axis=-1)
+    e_d = np.stack([-np.sin(d) * np.cos(h), -np.sin(d) * np.sin(h), np.cos(d)], axis=-1)
+    return -3600.0 * np.stack([np.sum(w * e_h, axis=-1), np.sum(w * e_d, axis=-1)], axis=-1)
+
+
+@dataclasses.dataclass
+class MountErrors:
+    """Per-mount polar-axis tilt and platform flexure, and each OTA's mount and east-west platform position."""
+
+    eps_xy: np.ndarray  # (n_mount, 2) axis tilt from the pole, radians, in the hour-angle frame
+    flex_edge_arcsec: np.ndarray  # (n_mount,) pointing change along RA over one track at the east edge
+    track_s: float
+    ota_mount: np.ndarray  # (n_ota,) mount index of each layout row
+    ota_u: np.ndarray  # (n_ota,) east-west platform position, -1..1
+
+    @classmethod
+    def draw(cls, layout, polar_max_arcsec, flex_max_arcsec, track_s, seed, layout_name=None) -> "MountErrors":
+        """Draw each subarray's errors; u from the layout CSV's x_ft (east), scaled to each platform's half-width."""
+        from .ring_layout import LAYOUTS, _LAYOUT_DIR
+
+        mounts = np.unique(layout.subarray)
+        idx = np.searchsorted(mounts, layout.subarray)
+        rng = np.random.default_rng(seed)
+        rad = np.radians(float(polar_max_arcsec) / 3600.0) * np.sqrt(rng.uniform(size=len(mounts)))
+        phi = rng.uniform(0.0, 2 * np.pi, size=len(mounts))
+        eps = np.stack([rad * np.cos(phi), rad * np.sin(phi)], axis=-1)
+        flex = rng.uniform(-1.0, 1.0, size=len(mounts)) * float(flex_max_arcsec)
+        name = layout_name or layout.name
+        spec = LAYOUTS.get(name)
+        src = _LAYOUT_DIR.joinpath(spec.filename) if spec is not None else name
+        tab = np.genfromtxt(
+            [ln for ln in open(src) if ln.strip() and not ln.startswith("#")], delimiter=",", names=True
+        )
+        x_of = dict(zip(tab["tel_id"].astype(int), tab["x_ft"].astype(float)))
+        x = np.array([x_of[int(t)] for t in layout.tel_id])
+        half = np.array([np.abs(x[idx == k]).max() for k in range(len(mounts))])
+        return cls(eps, flex, float(track_s), idx, x / half[idx])
+
+    def flex_rate(self, ota) -> np.ndarray:
+        """Image drift along HA (arcsec/s) from each OTA's platform flexure."""
+        return -self.flex_edge_arcsec[self.ota_mount[ota]] * self.ota_u[ota] / self.track_s
+
+    def manifest(self) -> dict:
+        """Return the draws."""
+        return dict(
+            polar_tilt_arcsec=(np.degrees(np.linalg.norm(self.eps_xy, axis=-1)) * 3600).round(3).tolist(),
+            polar_tilt_pa_deg=np.degrees(np.arctan2(self.eps_xy[:, 1], self.eps_xy[:, 0])).round(2).tolist(),
+            flexure_edge_arcsec_per_track=self.flex_edge_arcsec.round(3).tolist(),
+            track_s=self.track_s,
+        )
+
+
+def _mount_velocity(alt_deg, az_deg, lat_deg, ota, errors, pressure_mb, temp_c):
+    """Return (A, B): the drift is A - omega B (arcsec/s; omega in deg/s) at each position seen by OTA ``ota``."""
+    rh, rd, cd, up = drift_field(alt_deg, az_deg, lat_deg, pressure_mb, temp_c)
+    m = errors.ota_mount[ota]
+    A = np.stack([rh * 3600.0 * cd + errors.flex_rate(ota), rd], axis=-1)
+    B = np.stack([3600.0 * cd, np.zeros_like(cd)], axis=-1) + _polar_terms(alt_deg, az_deg, lat_deg, errors.eps_xy[m])
+    return A, B, up
+
+
 def optimal_tracking_rate(alt_deg, az_deg, lat_deg, pressure_mb=PRESSURE_MB, temp_c=TEMP_C) -> float:
     """Tracking rate (deg/s) minimising the mean squared drift over the footprint sample (alt, az), equal weights.
 
@@ -163,6 +247,8 @@ class ImageMotion:
     sed: str
     pressure_mb: float = PRESSURE_MB
     temp_c: float = TEMP_C
+    mounts: MountErrors | None = None  # None: one ideal mount at omega_deg_per_s
+    mount_omega: np.ndarray | None = None  # (n_mount,) tracking rate of each mount, deg/s
 
     @classmethod
     def from_config(cls, cfg, layout) -> "ImageMotion":
@@ -171,12 +257,31 @@ class ImageMotion:
         lat = float(cfg.observatory.latitude)
         if tel.jitter_axes not in ("both", "ra"):
             raise ConfigException(f"jitter_axes must be 'both' or 'ra', got {tel.jitter_axes!r}.")
+        track_min = cfg.survey.ratchet_len - cfg.survey.reset_min
+        errors = MountErrors.draw(
+            layout,
+            tel.polar_align_max_arcsec,
+            tel.flexure_edge_arcsec,
+            track_min * 60.0,
+            tel.mount_seed,
+            cfg.packing_strategy.layout_file,
+        )
+        ota = np.arange(len(layout.tel_id))
         if str(tel.tracking_rate) == "optimal":
             omega = optimal_tracking_rate(layout.alt_deg, layout.az_deg, lat)
-        elif str(tel.tracking_rate) == "sidereal":
-            omega = SIDEREAL_DEG_PER_S
+            A, B, _ = _mount_velocity(layout.alt_deg, layout.az_deg, lat, ota, errors, PRESSURE_MB, TEMP_C)
+            m_of = errors.ota_mount
+            n = len(errors.flex_edge_arcsec)
+            num = np.bincount(m_of, np.sum(A * B, axis=-1), n)
+            den = np.bincount(m_of, np.sum(B * B, axis=-1), n)
+            mount_omega = num / den
         else:
-            omega = float(tel.tracking_rate) * SIDEREAL_DEG_PER_S
+            omega = (
+                SIDEREAL_DEG_PER_S
+                if str(tel.tracking_rate) == "sidereal"
+                else float(tel.tracking_rate) * SIDEREAL_DEG_PER_S
+            )
+            mount_omega = np.full(len(errors.flex_edge_arcsec), omega)
         bands = sorted(set(str(b) for b in layout.band))
         m = cls(
             lat,
@@ -185,23 +290,45 @@ class ImageMotion:
             tel.jitter_axes,
             dcr_coefficients(bands, tel.dcr_sed),
             str(tel.dcr_sed),
+            mounts=errors,
+            mount_omega=mount_omega,
         )
-        log.info(m.describe(layout, cfg.survey.base_cadence_s, cfg.survey.ratchet_len - cfg.survey.reset_min))
+        log.info(m.describe(layout, cfg.survey.base_cadence_s, track_min))
         return m
+
+    def velocity(self, alt_deg, az_deg, ota=None):
+        """Residual drift (arcsec/s, (HA cos dec, dec)) and the unit vertical at positions seen by OTA ``ota``."""
+        alt = np.asarray(alt_deg, np.float64)
+        if self.mounts is None or ota is None:
+            rh, rd, cd, up = drift_field(alt, az_deg, self.lat_deg, self.pressure_mb, self.temp_c)
+            return residual_velocity(rh, rd, cd, self.omega_deg_per_s), up
+        ota = np.asarray(ota, int)
+        A, B, up = _mount_velocity(alt, az_deg, self.lat_deg, ota, self.mounts, self.pressure_mb, self.temp_c)
+        return A - self.mount_omega[self.mounts.ota_mount[ota]][:, None] * B, up
 
     def describe(self, layout, exptime_s: float, track_min: float) -> str:
         """One line: the rate, and the footprint's drift per exposure and per track at that rate and at sidereal."""
         rh, rd, cd, _ = drift_field(layout.alt_deg, layout.az_deg, self.lat_deg, self.pressure_mb, self.temp_c)
         out = []
-        for name, om in (("tracked", self.omega_deg_per_s), ("sidereal", SIDEREAL_DEG_PER_S)):
-            v = np.linalg.norm(residual_velocity(rh, rd, cd, om), axis=-1)
+        ota = np.arange(len(layout.tel_id))
+        vel = {"sidereal": residual_velocity(rh, rd, cd, SIDEREAL_DEG_PER_S)}
+        vel["tracked"] = self.velocity(layout.alt_deg, layout.az_deg, ota)[0]
+        for name in ("tracked", "sidereal"):
+            v = np.linalg.norm(vel[name], axis=-1)
             out.append(
                 f'{name}: median drift {np.median(v) * exptime_s:.3f}"/exposure, '
                 f'{np.median(v) * track_min * 60:.2f}"/track (p95 {np.percentile(v, 95) * track_min * 60:.2f}")'
             )
         k = ", ".join(f'{b} {v:.3f}"' for b, v in self.dcr_k.items())
         return (
-            f"Image motion: rate {self.omega_deg_per_s / SIDEREAL_DEG_PER_S:.6f} x sidereal; "
+            f"Image motion: rate {self.omega_deg_per_s / SIDEREAL_DEG_PER_S:.6f} x sidereal (ideal mount); "
+            + (
+                ""
+                if self.mount_omega is None
+                else "per mount "
+                + " ".join(f"{w / SIDEREAL_DEG_PER_S:.6f}" for w in self.mount_omega)
+                + f"; mounts {self.mounts.manifest()}; "
+            )
             + "; ".join(out)
             + f'; DCR RMS per tan z ({self.sed}): {k}; jitter {self.jitter_rms_arcsec}" RMS per axis ({self.jitter_axes})'
         )
@@ -217,13 +344,20 @@ class ImageMotion:
             dcr_rms_per_tanz_arcsec=self.dcr_k,
             pressure_mb=self.pressure_mb,
             temp_c=self.temp_c,
+            mount_tracking_rate_over_sidereal=None
+            if self.mount_omega is None
+            else (self.mount_omega / SIDEREAL_DEG_PER_S).tolist(),
+            mounts=None if self.mounts is None else self.mounts.manifest(),
         )
 
-    def sigmas(self, band: str, alt_deg, az_deg, exptime_s: float) -> tuple[np.ndarray, np.ndarray]:
-        """Major and minor RMS (arcsec) of the summed blur at each true (alt, az) in one exposure of ``exptime_s``."""
+    def sigmas(self, band: str, alt_deg, az_deg, exptime_s: float, ota=None) -> tuple[np.ndarray, np.ndarray]:
+        """Major and minor RMS (arcsec) of the summed blur at each true (alt, az) in one exposure of ``exptime_s``.
+
+        ``ota`` (layout rows) selects each position's mount and platform position; None: one ideal mount.
+        """
         alt = np.asarray(alt_deg, np.float64)
-        rh, rd, cd, up = drift_field(alt, az_deg, self.lat_deg, self.pressure_mb, self.temp_c)
-        v = residual_velocity(rh, rd, cd, self.omega_deg_per_s) * exptime_s  # line length, arcsec
+        vel, up = self.velocity(alt, az_deg, ota)
+        v = vel * exptime_s  # line length, arcsec
         from .coverage_exact import refraction_deg
 
         z = np.radians(90.0 - (alt + refraction_deg(alt, self.pressure_mb, self.temp_c)))
