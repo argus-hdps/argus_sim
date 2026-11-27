@@ -117,7 +117,13 @@ class GaussianPSF:
         self.pixel_size = pixel_size
         self.rms_spot_size = rms_spot_size
 
-        x = np.linspace(-stamp_size // 2, stamp_size // 2, np.round(stamp_size / stamp_resolution).astype(int))
+        # A whole number of subpixels per detector pixel, so the stamp bins exactly to plate_scale pixels with the
+        # star where it was put; stamp_resolution is rounded to the nearest such subpixel.
+        self._n_pix = max(1, int(round(stamp_size / plate_scale)))
+        self._k = max(1, int(round(plate_scale / stamp_resolution)))
+        self._sub = plate_scale / self._k
+        n = self._n_pix * self._k
+        x = (np.arange(n) - (n - 1) / 2) * self._sub
 
         self.x, self.y = np.meshgrid(x, x)
 
@@ -154,21 +160,14 @@ class GaussianPSF:
         psf = gaus2d(self.x, self.y, mx=mx, my=my, sx=optical_stddev, sy=optical_stddev)
 
         if seeing > 0:
-            fwhm_seeing_px = seeing / self.stamp_resolution
+            fwhm_seeing_px = seeing / self._sub
             kernel = _moffat_kernel_2d(fwhm_seeing_px)
             psf = fftconvolve(psf, kernel, mode="same")
             psf = np.maximum(psf, 0.0)
 
-        full_res_scale = self.stamp_size / self.x.shape[0]
         real_scale = self.plate_scale
-        downscale_factor = int(np.round(real_scale / full_res_scale))
-
-        m_bins = psf.shape[0] // downscale_factor
-        n_bins = psf.shape[1] // downscale_factor
-
-        # Crop to exact multiple before reshaping
-        psf = psf[: m_bins * downscale_factor, : n_bins * downscale_factor]
-        psf = psf.reshape(m_bins, downscale_factor, n_bins, downscale_factor).sum(3).sum(1)
+        k, m = self._k, self._n_pix
+        psf = psf.reshape(m, k, m, k).sum(3).sum(1)
         psf /= psf.sum()
         if return_fwhm:
             delivered_hfd = _half_flux_diameter(psf, real_scale)

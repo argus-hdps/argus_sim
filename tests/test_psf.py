@@ -406,3 +406,15 @@ class TestElongatePSF:
 
 if __name__ == "__main__":
     pytest.main()
+
+
+@pytest.mark.parametrize("res", [0.01, 0.02, 0.1])
+def test_gaussian_stamp_bins_exactly_at_any_resolution(res):
+    """The fine stamp bins to whole plate_scale pixels: centred, and converged in resolution."""
+    ref, ref_hfd = GaussianPSF(stamp_resolution=0.05).with_seeing(1.5)
+    psf, hfd = GaussianPSF(stamp_resolution=res).with_seeing(1.5)
+    yy, xx = np.mgrid[: psf.shape[0], : psf.shape[1]]
+    c = (psf.shape[0] - 1) / 2
+    np.testing.assert_allclose([(psf * xx).sum(), (psf * yy).sum()], [c, c], atol=1e-6)
+    assert psf.shape == ref.shape and hfd == pytest.approx(ref_hfd, rel=0.01)
+    assert np.sum(psf**2) == pytest.approx(np.sum(ref**2), rel=0.002)
