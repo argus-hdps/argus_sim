@@ -73,7 +73,7 @@ def test_half_flux_diameter_gaussian(sigma, size):
 def test_match_ee50_hits_target(target_mult):
     """_match_ee50 delivers the requested HFD multiplier within 2%."""
     sigma = 5.0
-    size = 501
+    size = 201  # +-20 sigma: the 3x-broadened PSF (sigma ~15) is still > 6 sigma from the edge
     center = size // 2
     yy, xx = np.mgrid[:size, :size]
     psf = np.exp(-((xx - center) ** 2 + (yy - center) ** 2) / (2 * sigma**2))

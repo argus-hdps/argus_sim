@@ -19,7 +19,7 @@ def test_cradle_pointing_grid_initialization():
 def test_cradle_pointing_grid_to_hpx_table_at():
     """Test the to_hpx_table_at method with grid tiling."""
     cradle_pointing = CradlePointing(tiling="grid", n_telescopes=650)
-    time = atime.Time.now()
+    time = atime.Time("2024-06-15T03:00:00", scale="utc")  # fixed, so the test is reproducible
     grid_table = cradle_pointing.to_hpx_table_at(time)
     assert "ra" in grid_table.colnames
     assert "dec" in grid_table.colnames
@@ -28,9 +28,9 @@ def test_cradle_pointing_grid_to_hpx_table_at():
     assert "healpix" in grid_table.colnames
 
 
-def test_cradle_pointing_ring_initialization():
+def test_cradle_pointing_ring_initialization(default_cradle):
     """Test CradlePointing defaults to ring tiling."""
-    cradle_pointing = CradlePointing()
+    cradle_pointing = default_cradle
     assert cradle_pointing.tiling == "ring"
     assert len(cradle_pointing.cam_pointings) == 1200
     assert "subarray_n" in cradle_pointing.cam_pointings.colnames
@@ -38,11 +38,9 @@ def test_cradle_pointing_ring_initialization():
     assert "filter" in cradle_pointing.cam_pointings.colnames
 
 
-def test_cradle_pointing_ring_to_hpx_table_at():
-    """Test to_hpx_table_at works with ring tiling."""
-    cradle_pointing = CradlePointing()
-    time = atime.Time.now()
-    table = cradle_pointing.to_hpx_table_at(time)
+def test_cradle_pointing_ring_to_hpx_table_at(default_hpx_table):
+    """Test to_hpx_table_at works with ring tiling (at a fixed time, not Time.now())."""
+    table = default_hpx_table
     assert "ra" in table.colnames
     assert "dec" in table.colnames
     assert "alt" in table.colnames

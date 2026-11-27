@@ -111,7 +111,7 @@ def test_forward_mc_evaluates_the_psf_at_the_grid_point_airmass(monkeypatch):
     ab = ABPhot(collecting_area=cfg.telescope.collecting_area, throughput_loss=1.0, throughput=tp)
     psf = GaussianPSF(
         stamp_size=cfg.survey.stamp_size,
-        stamp_resolution=cfg.survey.stamp_resolution,
+        stamp_resolution=0.05,  # not the config's 0.01 (a 2800^2 stamp, ~7 s); the airmass check needs no resolution
         plate_scale=cfg.telescope.plate_scale,
         pixel_size=cfg.telescope.pixel_size,
         rms_spot_size=cfg.telescope.spot_size,
@@ -182,6 +182,7 @@ def test_forward_mc_draws_the_transparency_prior(monkeypatch, tmp_path):
     monkeypatch.setattr(fm, "draw_atmosphere", spy)
     cfg = Config(sim_version="t")
     cfg.telescope.psf_model = "gaussian"
+    cfg.survey.stamp_resolution = 0.05  # 0.01 costs ~100 s of Gaussian stamps here; only the spy's record is checked
     fm.ForwardMC(cfg, sample_priors=[], cadence_windows=("1min",), lunar_mode="dark", output_dir=str(tmp_path)).run(
         n_samples=1, seed=1
     )

@@ -10,6 +10,12 @@ import json
 import os
 
 import pytest
+from hypothesis import settings
+
+# Hypothesis' 200 ms per-example deadline fails timing-only on a loaded machine (seen: 340 ms in
+# test_property_hierarchy_conservation); example counts stay as each test sets them.
+settings.register_profile("argus", deadline=None)
+settings.load_profile("argus")
 
 LC_RUN = os.path.expanduser(os.environ.get("ARGUS_LC_RUN", ""))
 
@@ -48,6 +54,26 @@ def pytest_runtest_setup(item):
         problem = _lc_run_problem()
         if problem:
             pytest.skip(problem)
+
+
+# A default CradlePointing costs ~4 s and its healpix table ~9 s; several files only read them, so build each once.
+HPX_TABLE_TIME = "2024-06-15T03:00:00"
+
+
+@pytest.fixture(scope="session")
+def default_cradle():
+    """CradlePointing() with the package defaults, shared read-only across the session."""
+    from argus_sim import CradlePointing
+
+    return CradlePointing()
+
+
+@pytest.fixture(scope="session")
+def default_hpx_table(default_cradle):
+    """default_cradle.to_hpx_table_at(HPX_TABLE_TIME), shared read-only across the session."""
+    import astropy.time as atime
+
+    return default_cradle.to_hpx_table_at(atime.Time(HPX_TABLE_TIME, scale="utc"))
 
 
 @pytest.fixture(scope="session")

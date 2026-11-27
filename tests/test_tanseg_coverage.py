@@ -38,6 +38,7 @@ def ratchet():
 
 @pytest.fixture(scope="module")
 def engine(layout):
+    """The whole-footprint engine: ~2 min of pairs() + several min of owned_mask on CPU; only the slow closure test."""
     return TansegCoverage(layout, backend="auto")
 
 
@@ -45,6 +46,21 @@ def engine(layout):
 def one(engine, ratchet):
     t, th, _ = ratchet
     return engine.pairs(icrs_to_array_rotation(t, th))
+
+
+# pairs() is row-independent: a dec band of tiles gives exactly the full engine's pairs for those rows
+BAND = (28.0, 32.0)
+
+
+@pytest.fixture(scope="module")
+def band_engine(layout):
+    return TansegCoverage(layout, backend="auto", dec_range=BAND)
+
+
+@pytest.fixture(scope="module")
+def band_one(band_engine, ratchet):
+    t, th, _ = ratchet
+    return band_engine.pairs(icrs_to_array_rotation(t, th))
 
 
 def _h(a):
@@ -61,6 +77,7 @@ def _looks(engine, p):
     return rows, cnt
 
 
+@pytest.mark.slow
 def test_closes_on_the_layout_figures(engine, one):
     """Owned covered minipixes: 8,058 deg2 instantaneous; >= 2 OTAs on 17.6% of the footprint (array_arrangement's figures)."""
     xp = engine.xp
@@ -72,7 +89,16 @@ def test_closes_on_the_layout_figures(engine, one):
     assert float(((cnt >= 2) & own).sum()) / float(covered.sum()) == pytest.approx(0.176, abs=0.004)
 
 
-def test_southern_edge_is_the_layout_edge(engine, ratchet):
+def test_owned_minipixes_tile_the_sky_once():
+    """Owned minipixes partition the sky: over whole dec bands of tiles their area is the zone's area (to 0.2%)."""
+    for lo, hi in ((70.0, 71.0), (-20.0, -19.4)):
+        tl = sh.tiles(lo, hi)
+        dc, h = np.unique(tl["dec_center"]), sh.SPACING_DEG / 2
+        zone = 2 * np.pi * np.degrees(1.0) ** 2 * np.sum(np.sin(np.radians(dc + h)) - np.sin(np.radians(dc - h)))
+        assert float(owned_mask(tl["tanseg_id"]).sum()) * MINIPIX_AREA_DEG2 == pytest.approx(zone, rel=0.002)
+
+
+def test_southern_edge_is_the_layout_edge(layout, ratchet):
     """The southern edge of the footprint at the default site is the layout edge (of-date declination -21.47 deg),
     not the edge of NSIDE-256 cells.
 
@@ -80,6 +106,8 @@ def test_southern_edge_is_the_layout_edge(engine, ratchet):
     so the minipix centres are carried to CIRS before their declination is taken.
     """
     t, th, ex = ratchet
+    # only tiles south of -20 deg are examined, so an engine over those tiles gives the same pairs (~100x cheaper)
+    engine = TansegCoverage(layout, backend="auto", dec_range=(-90.0, -19.5))
     xp = engine.xp
     xi, eta = sh.minipix_offsets(xp)
     first = np.unique(ex["ratchet"], return_index=True)[1]
@@ -105,7 +133,8 @@ def test_southern_edge_is_the_layout_edge(engine, ratchet):
         assert dmin == pytest.approx(-21.47, abs=0.01)
 
 
-def test_matches_covering_on_minipix_centres(engine, one, layout, ratchet):
+def test_matches_covering_on_minipix_centres(band_engine, band_one, layout, ratchet):
+    engine, one = band_engine, band_one
     t, th, ex = ratchet
     rng = np.random.default_rng(4)
     rows, cnt = _looks(engine, one)
@@ -142,7 +171,8 @@ def test_backends_agree(layout, ratchet):
         assert np.array_equal(getattr(a, k), _h(getattr(b, k)))
 
 
-def test_pair_sensor_offsets(engine, one, ratchet):
+def test_pair_sensor_offsets(band_engine, band_one, ratchet):
+    engine, one = band_engine, band_one
     # the sensor offsets are the field angle's gnomonic components, inside the field, with the angle unchanged
     t, th, _ = ratchet
     R = icrs_to_array_rotation(t, th)

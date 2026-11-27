@@ -26,10 +26,8 @@ def test_ring_pointing_carries_structure(canonical):
     assert 8000 < area.to_value(u.deg**2) < 8200
 
 
-def test_cradle_uses_layout_fov_and_exposes_subarrays():
-    from argus_sim.grid import CradlePointing
-
-    cp = CradlePointing()
+def test_cradle_uses_layout_fov_and_exposes_subarrays(default_cradle):
+    cp = default_cradle
     assert cp.layout == "A170r_1200"
     assert cp.long_axis_extent.to_value(u.deg) == pytest.approx(3.252897)
     assert cp.short_axis_extent.to_value(u.deg) == pytest.approx(2.442494)
