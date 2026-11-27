@@ -22,6 +22,7 @@ from .observatory import (
     seasonal_seeing_params,
     seeing_at_airmass,
 )
+from .config import ConfigException
 from .psf_assignment import build_ota_sharpness, seeing_bracket
 from .spectral_sky import build_band_params, signal_throughput
 
@@ -561,6 +562,15 @@ class Survey:
             else None
         )
         signs = np.asarray(cfg.telescope.psf_sensor_signs, np.float64) * cfg.telescope.focal_length
+        # Image motion within an exposure (chromatic refraction, drift against refraction, jitter): a blur per
+        # (tile, band) row from its sky position, looked up on the per-OTA tables' blur axes.
+        motion = None
+        if cfg.telescope.image_motion:
+            if ota_tab is None:
+                raise ConfigException("image_motion needs psf_assignment_path (the per-OTA tables carry the blur).")
+            from .image_motion import ImageMotion
+
+            motion = ImageMotion.from_config(cfg, layout)
         pool = mp.Pool(cfg.nproc, initializer=_init_worker, initargs=(None, cfg, tables), maxtasksperchild=200)
         try:
             eng = TansegCoverage(layout, backend="auto")
@@ -640,7 +650,12 @@ class Survey:
                     grid_tab = tbl.Table(
                         {"alt": np.concatenate(alt), "az": np.concatenate(az), "filter": np.concatenate(filt)}
                     )
-                    pending[i] = (p, rows_b, icrs_to_array_rotation(t_first[i], float(theta_first[i])))
+                    pending[i] = (
+                        p,
+                        rows_b,
+                        icrs_to_array_rotation(t_first[i], float(theta_first[i])),
+                        (grid_tab["alt"].data, grid_tab["az"].data),
+                    )
                     tasks.append(
                         (
                             i,
@@ -660,7 +675,7 @@ class Survey:
                     if current_night is not None and nights[i] != current_night:
                         finish_night(current_night)
                     current_night = nights[i]
-                    p, rows_b, R = pending.pop(i)
+                    p, rows_b, R, (alt_all, az_all) = pending.pop(i)
                     if res is None:
                         continue
                     # Per (tile, band) row from the worker: background variance of one exposure per pixel, full-
@@ -704,11 +719,15 @@ class Survey:
                     pair_noise = (np.full(len(fr_h), np.nan), np.full(len(pr_h), np.nan))
                     pair_tp = (np.full(len(fr_h), np.nan), np.full(len(pr_h), np.nan))
                     pair_X = (np.full(len(fr_h), np.nan), np.full(len(pr_h), np.nan))
+                    if motion is not None:
+                        pair_blur = tuple((np.full(len(r), np.nan), np.full(len(r), np.nan)) for r in (fr_h, pr_h))
                     inv = {}
                     for b, (rb_h, sl) in seg_of.items():
                         band = eng.bands[b]
                         B, T, X = bkg_all[sl], tp_all[sl], X_all[sl]
                         seeing_row = seeing_at_airmass(res["seeing"], X)
+                        if motion is not None:
+                            blur_M, blur_m = motion.sigmas(band, alt_all[sl], az_all[sl], float(res["exptime_s"]))
                         ws = []
                         for k, (rows_p, sel_b, fa) in enumerate(((fr_h, fb == b, fa_full), (pr_h, pb == b, fa_part))):
                             pos = np.searchsorted(rb_h, rows_p[sel_b])
@@ -716,7 +735,12 @@ class Survey:
                                 sh_ = sharpness_at(tables[band], fa[sel_b], seeing_row[pos])
                             else:
                                 sx, sy = sensor[k]
-                                sh_ = ota_tab.lookup(otas[k][sel_b], fa[sel_b], sx[sel_b], sy[sel_b], seeing_row[pos])
+                                bl = (None, None) if motion is None else (blur_M[pos], blur_m[pos])
+                                sh_ = ota_tab.lookup(
+                                    otas[k][sel_b], fa[sel_b], sx[sel_b], sy[sel_b], seeing_row[pos], *bl
+                                )
+                                if motion is not None:
+                                    pair_blur[k][0][sel_b], pair_blur[k][1][sel_b] = bl
                             ok = B[pos] > 0
                             w = np.where(ok, T[pos] ** 2 * sh_ / np.where(ok, B[pos], 1.0), 0.0)
                             pair_noise[k][sel_b] = np.sqrt(B[pos] / sh_)
@@ -748,6 +772,14 @@ class Survey:
                             solar_activity=float(res["solar_activity"]),
                             field_angle=np.concatenate([fa_full, fa_part]).astype(np.float32),
                             airmass=np.concatenate(pair_X).astype(np.float32),
+                            **(
+                                {}
+                                if motion is None
+                                else dict(
+                                    blur_major=np.concatenate([pair_blur[0][0], pair_blur[1][0]]).astype(np.float32),
+                                    blur_minor=np.concatenate([pair_blur[0][1], pair_blur[1][1]]).astype(np.float32),
+                                )
+                            ),
                         ),
                     )
                 sample_gpu()
@@ -774,6 +806,7 @@ class Survey:
             "psf_assignment_path": cfg.telescope.psf_assignment_path,
             "psf_sensor_signs": list(cfg.telescope.psf_sensor_signs),
             "psf_sharpness_key": None if ota_tab is None else ota_tab.key,
+            "image_motion": None if motion is None else motion.manifest(),
             "transparency_prior": {
                 "dist": transparency_prior(DEFAULT_RATCHET_PRIORS).dist,
                 **transparency_prior(DEFAULT_RATCHET_PRIORS).params,

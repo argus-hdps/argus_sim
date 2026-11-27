@@ -540,6 +540,52 @@ class DeliveredPSF:
             out[j] = np.mean([np.sum(self._bin_stamp(psf, self._phase_offsets(ph, None)) ** 2) for ph in pixel_phases])
         return out
 
+    def sharpness_blur_grid(self, band: str, index: int, seeings, pixel_phases, sigmas, angles) -> np.ndarray:
+        """Sharpness as :meth:`sharpness_grid`, also blurred by an elliptical Gaussian of RMS (major, minor).
+
+        Returns (n_seeing, n_sigma, n_sigma), indexed [seeing, major, minor] over ``sigmas`` (arcsec, ascending,
+        starting at 0) and symmetric in the last two.  An elongated blur is averaged over the major-axis
+        ``angles`` (deg, on the sensor); a round one needs no average.  [:, 0, 0] is exactly :meth:`sharpness_grid`.
+        The blur multiplies the seeing-convolved image's transform by the Gaussian's (a circular convolution; the
+        stamp is many blur widths across).
+        """
+        sigmas = np.asarray(sigmas, np.float64)
+        if sigmas[0] != 0:
+            raise ValueError("sigmas must start at 0")
+        to_px = (self.pixel_size / self.plate_scale) / self._spacing
+        psf0 = self._optics(band, index)
+        ny, nx = psf0.shape
+        u = np.fft.rfftfreq(nx)[None, :]
+        v = np.fft.fftfreq(ny)[:, None]
+        offs = [self._phase_offsets(ph, None) for ph in pixel_phases]
+        ns = len(sigmas)
+        out = np.empty((len(seeings), ns, ns))
+
+        def sharp(img):
+            return np.mean([np.sum(self._bin_stamp(img, o) ** 2) for o in offs])
+
+        for j, fwhm in enumerate(seeings):
+            psf = self._with_seeing_kernel(psf0, float(fwhm))
+            out[j, 0, 0] = sharp(psf)
+            F = np.fft.rfft2(psf)
+            for a in range(ns):
+                for b in range(a + 1):
+                    if a == 0:
+                        continue
+                    sM, sm = sigmas[a] * to_px, sigmas[b] * to_px
+                    vals = []
+                    for ang in angles if a != b else (0.0,):
+                        t = np.radians(ang)
+                        ct, st = np.cos(t), np.sin(t)
+                        sxx = sM**2 * ct**2 + sm**2 * st**2
+                        syy = sM**2 * st**2 + sm**2 * ct**2
+                        sxy = (sM**2 - sm**2) * ct * st
+                        otf = np.exp(-2 * np.pi**2 * (sxx * u**2 + 2 * sxy * u * v + syy * v**2))
+                        img = np.maximum(np.fft.irfft2(F * otf, s=psf.shape), 0.0)
+                        vals.append(sharp(img / img.sum()))
+                    out[j, a, b] = out[j, b, a] = np.mean(vals)
+        return out
+
     @classmethod
     def from_config(cls, cfg: Config, **overrides) -> DeliveredPSF:
         """Build a DeliveredPSF from a Config object.

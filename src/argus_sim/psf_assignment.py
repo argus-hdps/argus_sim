@@ -33,6 +33,9 @@ from .psf import DeliveredPSF
 log = get_logger(__name__)
 
 CACHE_VERSION = 1
+# Blur RMS grid (arcsec) and major-axis angles (deg) of the image-motion axes (telescope.image_motion).
+BLUR_SIGMAS = np.array([0.0, 0.15, 0.3, 0.45, 0.6, 0.8, 1.05])
+BLUR_ANGLES = (0.0, 45.0, 90.0, 135.0)
 
 
 def load_psf_assignment(path: str | Path) -> dict[int, tuple[str, str]]:
@@ -116,9 +119,10 @@ class OtaSharpness:
     tel_id: np.ndarray  # (n_ota,)
     theta: np.ndarray  # (n_ota, n_pos) deg, NaN padding
     xy: np.ndarray  # (n_ota, n_pos, 2) mm, NaN where a table has no positions or for padding
-    log_sharpness: np.ndarray  # (n_ota, n_pos, n_seeing)
+    log_sharpness: np.ndarray  # (n_ota, n_pos, n_seeing), or (n_ota, n_pos, n_seeing, n_blur, n_blur) with blur
     seeing: np.ndarray  # (n_seeing,) arcsec
     key: str
+    blur: np.ndarray | None = None  # (n_blur,) arcsec RMS: the [major, minor] axes, or None without image motion
 
     def __post_init__(self) -> None:
         """Precompute the radial lookup's midpoints and which OTAs look up in 2-D."""
@@ -126,8 +130,11 @@ class OtaSharpness:
         mids = (self.theta[:, 1:] + self.theta[:, :-1]) / 2
         self._mids = np.where(np.isnan(mids), np.inf, mids)
 
-    def lookup(self, ota, angle_deg, x_mm, y_mm, seeing_arcsec) -> np.ndarray:
-        """Sharpness of each pair on its OTA's table at its sensor position (or field angle) and seeing."""
+    def lookup(self, ota, angle_deg, x_mm, y_mm, seeing_arcsec, blur_major=None, blur_minor=None) -> np.ndarray:
+        """Sharpness of each pair on its OTA's table at its sensor position (or field angle) and seeing.
+
+        Log-linear in seeing; with blur axes, also linear (in log sharpness) in the blur's major and minor RMS.
+        """
         ota = np.asarray(ota, np.intp)
         ia = np.empty(len(ota), np.intp)
         r = ~self.has_xy[ota]
@@ -140,7 +147,21 @@ class OtaSharpness:
             ) ** 2
             ia[~r] = np.argmin(np.where(np.isnan(d2), np.inf, d2), axis=1)
         j, f = seeing_bracket(self.seeing, np.asarray(seeing_arcsec, np.float64))
-        return np.exp((1 - f) * self.log_sharpness[ota, ia, j] + f * self.log_sharpness[ota, ia, j + 1])
+        if self.blur is None:
+            if blur_major is not None:
+                raise ValueError("these tables have no blur axes")
+            return np.exp((1 - f) * self.log_sharpness[ota, ia, j] + f * self.log_sharpness[ota, ia, j + 1])
+        if blur_major is None:
+            raise ValueError("these tables have blur axes: pass blur_major and blur_minor")
+        a, fa = _linear_bracket(self.blur, blur_major)
+        b, fb = _linear_bracket(self.blur, blur_minor)
+        L = self.log_sharpness
+        out = np.zeros(len(ota))
+        for dj, wj in ((0, 1 - f), (1, f)):
+            for da, wa in ((0, 1 - fa), (1, fa)):
+                for db, wb in ((0, 1 - fb), (1, fb)):
+                    out += wj * wa * wb * L[ota, ia, j + dj, a + da, b + db]
+        return np.exp(out)
 
     def save(self, path: str | Path) -> None:
         """Write the tables to ``path`` (npz), atomically."""
@@ -153,6 +174,7 @@ class OtaSharpness:
             log_sharpness=self.log_sharpness,
             seeing=self.seeing,
             key=self.key,
+            **({} if self.blur is None else {"blur": self.blur}),
         )
         os.replace(tmp, path)
 
@@ -160,21 +182,32 @@ class OtaSharpness:
     def load(cls, path: str | Path) -> OtaSharpness:
         """Read tables written by :meth:`save`."""
         with np.load(path) as z:
-            return cls(z["tel_id"], z["theta"], z["xy"], z["log_sharpness"], z["seeing"], str(z["key"]))
+            blur = z["blur"] if "blur" in z.files else None
+            return cls(z["tel_id"], z["theta"], z["xy"], z["log_sharpness"], z["seeing"], str(z["key"]), blur)
+
+
+def _linear_bracket(grid, x) -> tuple[np.ndarray, np.ndarray]:
+    """Lower grid index and linear weight of each x on ``grid`` (clipped to the grid)."""
+    x = np.clip(np.asarray(x, np.float64), grid[0], grid[-1])
+    j = np.clip(np.searchsorted(grid, x) - 1, 0, len(grid) - 2)
+    return j, (x - grid[j]) / (grid[j + 1] - grid[j])
 
 
 def _table_sharpness(args):
-    """Rows (field angles, positions or None, sharpness (n_pos, n_seeing)) of one file's band."""
-    path, band, psf_kwargs, seeings, phases = args
+    """Rows (field angles, positions or None, sharpness (n_pos, n_seeing[, n_blur, n_blur])) of one file's band."""
+    path, band, psf_kwargs, seeings, phases, blur = args
     psf = DeliveredPSF(path, **psf_kwargs)
     if band not in psf.bands:
         raise ConfigException(f"{path} has no {band} rows (bands {psf.bands}).")
     theta = psf.field_angles(band)
-    S = np.stack([psf.sharpness_grid(band, i, seeings, phases) for i in range(len(theta))])
+    if blur is None:
+        S = np.stack([psf.sharpness_grid(band, i, seeings, phases) for i in range(len(theta))])
+    else:
+        S = np.stack([psf.sharpness_blur_grid(band, i, seeings, phases, *blur) for i in range(len(theta))])
     return theta, psf.sensor_positions(band), S
 
 
-def _cache_key(paths, bands, tel_ids, psf_kwargs, seeings, phases) -> str:
+def _cache_key(paths, bands, tel_ids, psf_kwargs, seeings, phases, blur=None) -> str:
     stat = {p: (os.stat(p).st_size, os.stat(p).st_mtime_ns) for p in set(paths)}
     blob = dict(
         version=CACHE_VERSION,
@@ -183,6 +216,8 @@ def _cache_key(paths, bands, tel_ids, psf_kwargs, seeings, phases) -> str:
         seeing=[float(s) for s in seeings],
         phases=[list(map(float, ph)) for ph in phases],
     )
+    if blur is not None:  # left out without image motion, so those caches keep their keys
+        blob["blur"] = [list(map(float, blur[0])), list(map(float, blur[1]))]
     return hashlib.sha256(json.dumps(blob, sort_keys=True).encode()).hexdigest()
 
 
@@ -190,7 +225,7 @@ def build_ota_sharpness(cfg, layout, seeings, phases, nproc: int | None = None) 
     """Per-OTA sharpness tables for ``cfg.telescope.psf_assignment_path`` on ``layout``.
 
     Reuses the cache (``psf_sharpness_cache``, default ``<assignment>.sharpness.npz``) while the assignment, its
-    files, the PSF sampling and the seeing grid are unchanged; otherwise builds the tables on ``nproc`` processes
+    files, the PSF sampling, the seeing grid and (with ``image_motion``) the blur grid are unchanged; otherwise builds the tables on ``nproc`` processes
     (one job per distinct file and band) and rewrites the cache.  Call it before CUDA is initialised: it forks.
     """
     tel = cfg.telescope
@@ -209,7 +244,8 @@ def build_ota_sharpness(cfg, layout, seeings, phases, nproc: int | None = None) 
         n_pixels_y=int(tel.n_pixels_y),
         stamp_size=int(cfg.survey.stamp_size),
     )
-    key = _cache_key(paths, bands, layout.tel_id, psf_kwargs, seeings, phases)
+    blur = (BLUR_SIGMAS, BLUR_ANGLES) if tel.image_motion else None
+    key = _cache_key(paths, bands, layout.tel_id, psf_kwargs, seeings, phases, blur)
     cache = tel.psf_sharpness_cache or f"{tel.psf_assignment_path}.sharpness.npz"
     if os.path.exists(cache):
         tab = OtaSharpness.load(cache)
@@ -220,7 +256,7 @@ def build_ota_sharpness(cfg, layout, seeings, phases, nproc: int | None = None) 
 
     jobs = list(dict.fromkeys(zip(paths, bands)))
     log.info(f"Building per-OTA PSF sharpness: {len(jobs)} tables on {nproc or cfg.nproc} processes")
-    args = [(p, b, psf_kwargs, np.asarray(seeings), tuple(phases)) for p, b in jobs]
+    args = [(p, b, psf_kwargs, np.asarray(seeings), tuple(phases), blur) for p, b in jobs]
     res = {}
     with mp.Pool(nproc or cfg.nproc) as pool:
         for k, r in enumerate(pool.imap(_table_sharpness, args)):
@@ -232,14 +268,22 @@ def build_ota_sharpness(cfg, layout, seeings, phases, nproc: int | None = None) 
     n = len(paths)
     theta = np.full((n, n_pos), np.nan)
     xy = np.full((n, n_pos, 2), np.nan)
-    logS = np.zeros((n, n_pos, len(seeings)))
+    logS = np.zeros((n, n_pos, *next(iter(res.values()))[2].shape[1:]))
     for i, job in enumerate(zip(paths, bands)):
         t, pos, S = res[job]
         theta[i, : len(t)] = t
         if pos is not None:
             xy[i, : len(t)] = pos
         logS[i, : len(t)] = np.log(S)
-    tab = OtaSharpness(np.asarray(layout.tel_id), theta, xy, logS, np.asarray(seeings, np.float64), key)
+    tab = OtaSharpness(
+        np.asarray(layout.tel_id),
+        theta,
+        xy,
+        logS,
+        np.asarray(seeings, np.float64),
+        key,
+        None if blur is None else np.asarray(blur[0], np.float64),
+    )
     tab.save(cache)
     log.info(f"Wrote {cache}")
     return tab

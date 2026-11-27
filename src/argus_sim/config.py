@@ -125,6 +125,15 @@ class TelescopeUnit:
     # Per-OTA sharpness tables, built once per assignment and reused while it and its PSF files are unchanged.
     # Unset: <psf_assignment_path>.sharpness.npz.
     psf_sharpness_cache: Optional[str] = None
+    # Image motion within one exposure (image_motion; exact engine with psf_assignment_path): chromatic refraction
+    # for the dcr_sed source, drift against refraction at tracking_rate ("optimal", "sidereal", or a multiple of
+    # sidereal), and mount jitter of RMS jitter_rms_arcsec per axis ("both" axes or "ra" only).  The per-OTA sharpness
+    # tables then carry the blur's major and minor RMS as two more axes.  Off: no blur, as before.
+    image_motion: bool = False
+    tracking_rate: str = "optimal"
+    jitter_rms_arcsec: float = 0.3
+    jitter_axes: str = "both"
+    dcr_sed: str = "blackbody:5772"
 
     def __post_init__(self) -> None:
         """Check the PSF sensor signs on construction."""
