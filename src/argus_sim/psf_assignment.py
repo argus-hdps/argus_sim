@@ -129,38 +129,90 @@ class OtaSharpness:
         self.has_xy = ~np.isnan(self.xy[:, 0, 0])
         mids = (self.theta[:, 1:] + self.theta[:, :-1]) / 2
         self._mids = np.where(np.isnan(mids), np.inf, mids)
+        self._tri: dict[int, object] = {}
+
+    def _triangulation(self, k: int):
+        """Delaunay triangulation of OTA k's tabulated positions and their row indices (None if under 3)."""
+        if k not in self._tri:
+            from scipy.spatial import Delaunay, QhullError
+
+            ok = np.flatnonzero(~np.isnan(self.xy[k, :, 0]))
+            try:
+                self._tri[k] = (Delaunay(self.xy[k, ok]), ok) if len(ok) >= 3 else None
+            except QhullError:  # collinear positions
+                self._tri[k] = None
+        return self._tri[k]
+
+    def _position_weights(self, ota, angle_deg, x_mm, y_mm) -> tuple[np.ndarray, np.ndarray]:
+        """Table rows (n, 3) and weights (n, 3) of each pair's sensor position.
+
+        With sensor positions: linear (barycentric) on the Delaunay triangulation of the OTA's tabulated positions,
+        and the nearest position outside their hull.  Otherwise the nearest tabulated field angle.
+        """
+        ota = np.asarray(ota, np.intp)
+        n = len(ota)
+        idx = np.zeros((n, 3), np.intp)
+        w = np.zeros((n, 3))
+        w[:, 0] = 1.0
+        r = ~self.has_xy[ota]
+        if r.any():  # nearest THETA, as survey.sharpness_at: the count of midpoints below the angle
+            idx[r, 0] = (np.asarray(angle_deg)[r, None] > self._mids[ota[r]]).sum(1)
+        q = np.flatnonzero(~r)
+        if len(q):
+            x = np.asarray(x_mm, np.float64)[q]
+            y = np.asarray(y_mm, np.float64)[q]
+            oq = ota[q]
+            d2 = (self.xy[oq, :, 0] - x[:, None]) ** 2 + (self.xy[oq, :, 1] - y[:, None]) ** 2
+            idx[q, 0] = np.argmin(np.where(np.isnan(d2), np.inf, d2), axis=1)
+            order = np.argsort(oq, kind="stable")
+            ks, starts = np.unique(oq[order], return_index=True)
+            for k, sel in zip(ks, np.split(order, starts[1:])):
+                t = self._triangulation(int(k))
+                if t is None:
+                    continue
+                tri, rows = t
+                pts = np.stack([x[sel], y[sel]], axis=-1)
+                s = tri.find_simplex(pts)
+                inside = s >= 0
+                if not inside.any():
+                    continue
+                si, pi = s[inside], pts[inside]
+                T = tri.transform[si]
+                b = np.einsum("nij,nj->ni", T[:, :2], pi - T[:, 2])
+                bw = np.c_[b, 1.0 - b.sum(1)]
+                g = q[sel[inside]]
+                idx[g] = rows[tri.simplices[si]]
+                w[g] = bw
+        return idx, w
 
     def lookup(self, ota, angle_deg, x_mm, y_mm, seeing_arcsec, blur_major=None, blur_minor=None) -> np.ndarray:
         """Sharpness of each pair on its OTA's table at its sensor position (or field angle) and seeing.
 
-        Log-linear in seeing; with blur axes, also linear (in log sharpness) in the blur's major and minor RMS.
+        Linear (in log sharpness) across the sensor between tabulated positions (:meth:`_position_weights`),
+        log-linear in seeing, and with blur axes linear in the blur's major and minor RMS.
         """
         ota = np.asarray(ota, np.intp)
-        ia = np.empty(len(ota), np.intp)
-        r = ~self.has_xy[ota]
-        if r.any():  # nearest THETA, as survey.sharpness_at: the count of midpoints below the angle
-            ia[r] = (np.asarray(angle_deg)[r, None] > self._mids[ota[r]]).sum(1)
-        if (~r).any():
-            q = ota[~r]
-            d2 = (self.xy[q, :, 0] - np.asarray(x_mm)[~r, None]) ** 2 + (
-                self.xy[q, :, 1] - np.asarray(y_mm)[~r, None]
-            ) ** 2
-            ia[~r] = np.argmin(np.where(np.isnan(d2), np.inf, d2), axis=1)
+        idx, wp = self._position_weights(ota, angle_deg, x_mm, y_mm)
         j, f = seeing_bracket(self.seeing, np.asarray(seeing_arcsec, np.float64))
+        L = self.log_sharpness
         if self.blur is None:
             if blur_major is not None:
                 raise ValueError("these tables have no blur axes")
-            return np.exp((1 - f) * self.log_sharpness[ota, ia, j] + f * self.log_sharpness[ota, ia, j + 1])
+            out = np.zeros(len(ota))
+            for c in range(3):
+                out += wp[:, c] * ((1 - f) * L[ota, idx[:, c], j] + f * L[ota, idx[:, c], j + 1])
+            return np.exp(out)
         if blur_major is None:
             raise ValueError("these tables have blur axes: pass blur_major and blur_minor")
         a, fa = _linear_bracket(self.blur, blur_major)
         b, fb = _linear_bracket(self.blur, blur_minor)
-        L = self.log_sharpness
         out = np.zeros(len(ota))
-        for dj, wj in ((0, 1 - f), (1, f)):
-            for da, wa in ((0, 1 - fa), (1, fa)):
-                for db, wb in ((0, 1 - fb), (1, fb)):
-                    out += wj * wa * wb * L[ota, ia, j + dj, a + da, b + db]
+        for c in range(3):
+            ic = idx[:, c]
+            for dj, wj in ((0, 1 - f), (1, f)):
+                for da, wa in ((0, 1 - fa), (1, fa)):
+                    for db, wb in ((0, 1 - fb), (1, fb)):
+                        out += wp[:, c] * wj * wa * wb * L[ota, ic, j + dj, a + da, b + db]
         return np.exp(out)
 
     def save(self, path: str | Path) -> None:

@@ -189,3 +189,20 @@ def test_save_load_round_trip(tmp_path):
     assert u.key == "k" and np.array_equal(u.theta, t.theta, equal_nan=True)
     # a padded row (one tabulated angle) never selects its padding
     assert np.allclose(u.lookup([1, 1], [0.0, 5.0], [np.nan] * 2, [np.nan] * 2, [1.0, 1.0]), 0.1)
+
+
+def test_two_d_lookup_is_linear_between_positions_and_nearest_outside():
+    rng = np.random.default_rng(2)
+    xy = np.c_[rng.uniform(-20, 20, 12), rng.uniform(-15, 15, 12)]
+    xy[:4] = [[-21, -16], [21, -16], [21, 16], [-21, 16]]  # the corners: the hull is the sensor
+    seeing = np.array([0.5, 1.0, 2.0])
+    L = np.log(0.05) - 0.01 * xy[:, 0] + 0.02 * xy[:, 1]  # linear in position, so linear interpolation is exact
+    t = OtaSharpness(
+        np.array([0]), np.full((1, 12), np.nan), xy[None], np.repeat(L[None, :, None], 3, axis=2), seeing, "k"
+    )
+    px, py = rng.uniform(-20, 20, 200), rng.uniform(-15, 15, 200)
+    got = t.lookup(np.zeros(200, int), np.zeros(200), px, py, np.ones(200))
+    np.testing.assert_allclose(np.log(got), np.log(0.05) - 0.01 * px + 0.02 * py, rtol=1e-12)
+    np.testing.assert_allclose(t.lookup([0] * 12, [0.0] * 12, xy[:, 0], xy[:, 1], [1.0] * 12), np.exp(L), rtol=1e-12)
+    out = t.lookup([0], [0.0], [30.0], [20.0], [1.0])  # beyond the corner: the nearest position (21, 16)
+    np.testing.assert_allclose(out, np.exp(L[2]), rtol=1e-12)
