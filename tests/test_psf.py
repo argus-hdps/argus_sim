@@ -69,6 +69,24 @@ def test_half_flux_diameter_gaussian(sigma, size):
     assert abs(hfd - expected_fwhm) / expected_fwhm < 0.05, f"HFD {hfd:.3f} not within 5% of FWHM {expected_fwhm:.3f}"
 
 
+def test_half_flux_diameter_centres_on_the_centroid():
+    """An asymmetric image (a sharp core plus a broad offset lobe, peak off the centroid) is measured about its centroid."""
+    n = 201
+    yy, xx = np.mgrid[:n, :n].astype(float)
+    core = np.exp(-((xx - 100) ** 2 + (yy - 100) ** 2) / (2 * 3.0**2))
+    lobe = 0.15 * np.exp(-((xx - 112) ** 2 + (yy - 100) ** 2) / (2 * 8.0**2))
+    img = core + lobe
+    tot = img.sum()
+    cy, cx = (img * yy).sum() / tot, (img * xx).sum() / tot
+    assert cx - 100 > 3  # the peak (100, 100) is well off the centroid
+    r = np.hypot(yy - cy, xx - cx).ravel()
+    o = np.argsort(r)
+    want = 2 * np.interp(0.5, np.cumsum(img.ravel()[o]) / tot, r[o])
+    assert abs(_half_flux_diameter(img, spacing=1.0) - want) / want < 0.02
+    # shifting the image moves nothing
+    assert abs(_half_flux_diameter(np.roll(img, (7, -5), axis=(0, 1)), spacing=1.0) - want) / want < 0.02
+
+
 @pytest.mark.parametrize("target_mult", [1.5, 2.0, 3.0])
 def test_match_ee50_hits_target(target_mult):
     """_match_ee50 delivers the requested HFD multiplier within 2%."""

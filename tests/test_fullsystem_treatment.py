@@ -265,7 +265,8 @@ PHASES = ((0.25, 0.75), (0.75, 0.25), (0.0, 0.5), (0.5, 0.0))
 
 @pytest.mark.parametrize("band", ["beta", "rho"])
 def test_delivered_psf_ee50_spans_two_to_three_pixels(band):
-    # seeing-free pixelated EE50 of the default PSF: 2.0-3.0 px across the field, area mean ~2.3 px over the sensor
+    # seeing-free pixelated EE50 (about the centroid) of the default PSF: 1.8-3.0 px across the field, area mean
+    # ~2.1 px over the sensor
     z = DeliveredPSF.from_config(Config(sim_version="t"))
     ang = z.field_angles(band)
     px = (
@@ -277,13 +278,13 @@ def test_delivered_psf_ee50_spans_two_to_three_pixels(band):
         )
         / z.plate_scale
     )
-    assert px.min() == pytest.approx(2.0, abs=0.1) and px.max() == pytest.approx(3.0, abs=0.1)
+    assert px.min() == pytest.approx(1.8, abs=0.1) and px.max() == pytest.approx(3.0, abs=0.1)
     rng = np.random.default_rng(1)
     theta = np.hypot(
         rng.uniform(-SENSOR_DEG[0] / 2, SENSOR_DEG[0] / 2, 200000),
         rng.uniform(-SENSOR_DEG[1] / 2, SENSOR_DEG[1] / 2, 200000),
     )
-    assert px[np.searchsorted((ang[1:] + ang[:-1]) / 2, theta)].mean() == pytest.approx(2.30, abs=0.05)
+    assert px[np.searchsorted((ang[1:] + ang[:-1]) / 2, theta)].mean() == pytest.approx(2.13, abs=0.05)
 
 
 def test_ee50_profile_broadens_the_delivered_psf(tmp_path):

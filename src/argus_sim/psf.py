@@ -331,13 +331,14 @@ def _half_flux_diameter(psf: np.ndarray, spacing: float) -> float:
     Returns
     -------
     float
-        Diameter encircling half the total flux.
+        Diameter encircling half the total flux, about the flux centroid (as a barycentre-based bench or
+        pipeline measurement centres it; the peak pixel sits off the centroid of an aberrated image).
 
     """
-    cy, cx = np.unravel_index(np.argmax(psf), psf.shape)
     yy, xx = np.mgrid[: psf.shape[0], : psf.shape[1]]
-    r = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2) * spacing
     total = psf.sum()
+    cy, cx = (psf * yy).sum() / total, (psf * xx).sum() / total
+    r = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2) * spacing
 
     r_flat = r.ravel()
     flux_flat = psf.ravel()
