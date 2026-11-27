@@ -108,6 +108,10 @@ class TelescopeUnit:
     dark_current_variability: float = 0.10  # fractional camera-to-camera dark current variation
 
     throughput_loss: float = 1.0  # multiplicative degradation factor (0-1)
+    # Optional CSV (band, theta_deg, rel_illum) of the relative illumination (flat field) against field angle, 1 on
+    # axis.  The exact engine scales each covering pair's signal and sky by it at the pair's field angle (read noise
+    # and dark current are untouched), on top of the uniform throughput_loss.
+    relative_illumination_path: Optional[str] = None
 
     psf_model: str = "delivered"  # "delivered" (tabulated delivered optics, the default) or "gaussian"
     psf_fits_path: Optional[str] = DEFAULT_PSF_FITS

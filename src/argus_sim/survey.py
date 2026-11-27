@@ -591,6 +591,12 @@ class Survey:
             from .image_motion import ImageMotion
 
             motion = ImageMotion.from_config(cfg, layout)
+        # Relative illumination (flat field) against field angle: scales each covering pair's signal and sky.
+        illum = None
+        if cfg.telescope.relative_illumination_path:
+            from .throughput import illuminate, load_relative_illumination, relative_illumination_at
+
+            illum = load_relative_illumination(cfg.telescope.relative_illumination_path)
         pool = mp.Pool(cfg.nproc, initializer=_init_worker, initargs=(None, cfg, tables), maxtasksperchild=200)
         try:
             eng = TansegCoverage(layout, backend="auto")
@@ -784,10 +790,16 @@ class Survey:
                                 )
                                 if motion is not None:
                                     pair_blur[k][0][sel_b], pair_blur[k][1][sel_b] = bl
-                            ok = B[pos] > 0
-                            w = np.where(ok, T[pos] ** 2 * sh_ / np.where(ok, B[pos], 1.0), 0.0)
-                            pair_noise[k][sel_b] = np.sqrt(B[pos] / sh_)
-                            pair_tp[k][sel_b] = T[pos]
+                            Bp, Tp = B[pos], T[pos]
+                            if illum is not None:  # signal and sky scale with the flat; read noise and dark do not
+                                floor = cfg.telescope.readnoise**2 + cfg.telescope.dark_current * float(
+                                    res["exptime_s"]
+                                )
+                                Bp, Tp = illuminate(Bp, Tp, relative_illumination_at(illum, band, fa[sel_b]), floor)
+                            ok = Bp > 0
+                            w = np.where(ok, Tp**2 * sh_ / np.where(ok, Bp, 1.0), 0.0)
+                            pair_noise[k][sel_b] = np.sqrt(Bp / sh_)
+                            pair_tp[k][sel_b] = Tp
                             pair_X[k][sel_b] = X[pos]
                             ws.append(xp.asarray(w))
                         inv[b] = tuple(ws)
@@ -853,6 +865,12 @@ class Survey:
             "psf_sensor_signs": list(cfg.telescope.psf_sensor_signs),
             "psf_sharpness_key": None if ota_tab is None else ota_tab.key,
             "image_motion": None if motion is None else motion.manifest(),
+            "relative_illumination": None
+            if illum is None
+            else {
+                "path": cfg.telescope.relative_illumination_path,
+                **{b: [t.tolist(), v.tolist()] for b, (t, v) in illum.items()},
+            },
             "transparency_prior": {
                 "dist": transparency_prior(DEFAULT_RATCHET_PRIORS).dist,
                 **transparency_prior(DEFAULT_RATCHET_PRIORS).params,
@@ -1083,6 +1101,8 @@ class Survey:
             raise ValueError("shards need survey.coverage = 'exact'")
         if cfg.survey.coverage != "moc":
             raise ValueError(f"survey.coverage must be 'exact' or 'moc', not {cfg.survey.coverage!r}")
+        if cfg.telescope.relative_illumination_path:
+            raise ValueError("relative_illumination_path needs the exact engine (survey.coverage = 'exact').")
         if cfg.telescope.psf_assignment_path:
             raise ValueError("telescope.psf_assignment_path needs survey.coverage = 'exact'")
         args = [

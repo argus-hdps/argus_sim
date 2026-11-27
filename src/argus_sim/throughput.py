@@ -157,3 +157,35 @@ class SystemThroughput:
     def as_callable(x, y):
         """Create a cubic spline interpolation of the throughput function."""
         return sint.CubicSpline(x, y, extrapolate=False)
+
+
+def load_relative_illumination(path: str) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Read a relative-illumination CSV (``band, theta_deg, rel_illum``): per band, field angles and values, sorted."""
+    import csv
+
+    rows: dict[str, list[tuple[float, float]]] = {}
+    with open(path) as f:
+        for rec in csv.DictReader(f):
+            v = float(rec["rel_illum"])
+            if not 0.0 < v <= 1.5:
+                raise ValueError(f"{path}: rel_illum {v} out of range")
+            rows.setdefault(rec["band"].strip(), []).append((float(rec["theta_deg"]), v))
+    return {b: (np.array([p[0] for p in sorted(r)]), np.array([p[1] for p in sorted(r)])) for b, r in rows.items()}
+
+
+def relative_illumination_at(table: dict[str, tuple[np.ndarray, np.ndarray]], band: str, theta_deg) -> np.ndarray:
+    """Relative illumination of ``band`` at field angles ``theta_deg``: linear in angle, held flat beyond the ends."""
+    if band not in table:
+        raise ValueError(f"relative illumination has no band {band!r}")
+    th, v = table[band]
+    return np.interp(np.asarray(theta_deg, np.float64), th, v)
+
+
+def illuminate(bkg_var, signal_tp, rel_illum, floor_var):
+    """Background variance and signal throughput of a pair at relative illumination ``rel_illum``.
+
+    The sky part of the per-pixel variance (``bkg_var - floor_var``; the floor is read noise squared plus dark) and
+    the signal scale with the illumination; the floor does not.
+    """
+    v = np.asarray(rel_illum, np.float64)
+    return floor_var + v * (np.asarray(bkg_var, np.float64) - floor_var), v * np.asarray(signal_tp, np.float64)
