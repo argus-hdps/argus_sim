@@ -50,6 +50,26 @@ main.add_command(survey)
 
 
 @click.command(
+    "survey-merge",
+    short_help="Merge the shards of a sharded survey run and summarise it",
+    context_settings={"ignore_unknown_options": True, "help_option_names": []},
+    add_help_option=False,
+)
+@click.argument("args", nargs=-1, type=click.UNPROCESSED)
+def survey_merge(args) -> None:
+    """Merge ``asim survey --shard K/N`` outputs; see ``asim survey-merge --help``.
+
+    Arguments are handled by :func:`argus_sim.survey_driver.build_merge_parser`.
+    """
+    from .survey_driver import merge
+
+    merge(list(args))
+
+
+main.add_command(survey_merge)
+
+
+@click.command(
     "psf-tables",
     short_help="Assign per-OTA PSF tables to a layout, or build a run's per-OTA sharpness cache",
     context_settings={"ignore_unknown_options": True, "help_option_names": []},

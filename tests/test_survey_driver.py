@@ -175,7 +175,7 @@ def test_run_with_local_scratch_copies_and_summarises(tmp_path, monkeypatch):
     tl = sh.tiles(10.0, 10.6)
 
     class FakeSurvey:
-        def run(self, seed=None):
+        def run(self, seed=None, shard=None):
             _write_totals(c.output.output_dir, tl["tanseg_id"][:2])
             os.makedirs(os.path.join(c.output.output_dir, "epochs"), exist_ok=True)
             return _manifest(3)
@@ -219,3 +219,80 @@ def test_configure_rejects_unknown_cycle_band(tmp_path):
     )
     with pytest.raises(ConfigException, match="Unknown filter bands"):
         drv.configure(a, str(tmp_path))
+
+
+def test_shard_ratchets_partition_whole_nights():
+    from argus_sim.survey import shard_ratchets
+
+    nights = np.repeat([10, 11, 12, 14, 15, 17], [40, 38, 41, 5, 39, 40])
+    for n in (1, 2, 3, 4, 6, 9):
+        parts = [shard_ratchets(nights, k, n) for k in range(n)]
+        np.testing.assert_array_equal(np.concatenate(parts), np.arange(len(nights)))
+        for a, b in zip(parts, parts[1:]):
+            if len(a) and len(b):
+                assert nights[a[-1]] != nights[b[0]]  # never splits a night
+    sizes = [len(shard_ratchets(nights, k, 2)) for k in range(2)]
+    assert abs(sizes[0] - sizes[1]) <= 41
+    with pytest.raises(ValueError):
+        shard_ratchets(nights, 2, 2)
+    assert drv.parse_shard("1/3") == (1, 3) and drv.parse_shard(None) is None
+    with pytest.raises(ValueError):
+        drv.parse_shard("3/3")
+
+
+def _shard_run(tmp_path, monkeypatch, k, n, tid, nights):
+    """Run a fake shard: its nights, an epoch record per ratchet, and totals that differ per shard."""
+
+    class FakeSurvey:
+        def run(self, seed=None, shard=None):
+            assert shard == (k, n) and seed == 1
+            d = c.output.output_dir
+            m = os.path.join(d, "minipix")
+            os.makedirs(m, exist_ok=True)
+            np.save(os.path.join(m, "tanseg_id.npy"), tid)
+            ivar = np.full((2, len(tid), sh.N_MINIPIX), 1e-4 * (k + 1), np.float32)
+            nobs = np.full((2, len(tid), sh.N_MINIPIX), 10 * (k + 1), np.uint32)
+            np.save(os.path.join(m, "total_ivar.npy"), ivar)
+            np.save(os.path.join(m, "total_nobs.npy"), nobs)
+            os.makedirs(os.path.join(d, "epochs"), exist_ok=True)
+            for r in range(3 * k, 3 * k + 3):
+                np.savez(os.path.join(d, "epochs", f"ratchet_{r:07d}.npz"), ratchet=r)
+            man = _manifest(3)
+            man["nights"] = [nt for nt in man["nights"] if nt["night"] in nights]
+            man.update(ratchets=[3 * k, 3 * k + 2], n_ratchets=3, gpu_device_used_peak_bytes=100 + k)
+            with open(os.path.join(d, "exact_manifest.json"), "w") as f:
+                json.dump(man, f)
+            return man
+
+    import argus_sim.survey as survey_mod
+
+    monkeypatch.setattr(survey_mod, "Survey", FakeSurvey)
+    out = tmp_path / f"s{k}"
+    argv = ["--start", "2026-06-14T12:00", "--n-nights", "3", "--outdir", str(out), "--seed", "1"]
+    s = drv.run(argv + ["--shard", f"{k}/{n}"])
+    assert s["settings"]["shard"] == [k, n] and "nights" not in s  # summaries wait for the merge
+    return out
+
+
+def test_merge_shards(tmp_path, monkeypatch):
+    tid = sh.tiles(10.0, 10.6)["tanseg_id"][:2]
+    s0 = _shard_run(tmp_path, monkeypatch, 0, 2, tid, {61205, 61206})
+    s1 = _shard_run(tmp_path, monkeypatch, 1, 2, tid, {61207})
+    out = tmp_path / "merged"
+    with pytest.raises(ValueError):  # a shard missing
+        drv.merge([str(s0), "--outdir", str(out), "--no-record-stats"])
+    s = drv.merge([str(s1), str(s0), "--outdir", str(out), "--no-record-stats"])
+    assert sorted(os.listdir(out / "epochs")) == [f"ratchet_{r:07d}.npz" for r in range(6)]
+    assert os.path.samefile(out / "epochs" / "ratchet_0000004.npz", s1 / "epochs" / "ratchet_0000004.npz")
+    iv = np.load(out / "minipix" / "total_ivar.npy")
+    nobs = np.load(out / "minipix" / "total_nobs.npy")
+    np.testing.assert_allclose(iv, np.float32(1e-4) + np.float32(2e-4), rtol=1e-7)
+    assert np.all(nobs == 30) and not os.path.exists(out / "minipix" / "total_fast_units.npy")
+    man = json.loads((out / "exact_manifest.json").read_text())
+    assert [nt["night"] for nt in man["nights"]] == [61205, 61206, 61207] and man["n_ratchets"] == 6
+    assert man["gpu_device_used_peak_bytes"] == 101 and len(man["shards"]) == 2
+    assert len(s["nights"]) == 5 and set(s["span"]) == {"beta", "rho"} and "shard" not in s["settings"]
+    with open(out / "night_summary.csv") as f:
+        assert len(f.read().strip().splitlines()) == 6
+    with pytest.raises(ValueError):  # not empty any more
+        drv.merge([str(s0), str(s1), "--outdir", str(out), "--no-record-stats"])

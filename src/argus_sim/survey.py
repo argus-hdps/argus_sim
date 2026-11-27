@@ -179,6 +179,21 @@ def _process_ratchet_mp(args):
     return (ratchet_num, result)
 
 
+def shard_ratchets(nights, k: int, n: int) -> np.ndarray:
+    """Ratchet indices of shard ``k`` of ``n``: a contiguous run of whole nights, about len(nights) / n ratchets.
+
+    ``nights`` is the night of every ratchet of the plan, in time order.  Shards 0..n-1 partition the plan.
+    """
+    nights = np.asarray(nights)
+    if not (0 <= k < n):
+        raise ValueError(f"shard {k} of {n}")
+    L = len(nights)
+    starts = np.flatnonzero(np.r_[True, nights[1:] != nights[:-1]])
+    cuts = [0] + [int(starts[j]) if j < len(starts) else L for j in np.searchsorted(starts, np.arange(1, n) * L / n)]
+    cuts = np.maximum.accumulate(np.array(cuts + [L]))
+    return np.arange(cuts[k], cuts[k + 1])
+
+
 class Survey:
     """Schedule-driven survey simulation.
 
@@ -524,11 +539,15 @@ class Survey:
         seeing_std,
         band_zeropoints,
         solar=None,
+        subset=None,
     ):
         """Exact coverage on the HDPS tanseg/minipix grid (tanseg_coverage) with the CPU photometry chain.
 
         Single-process GPU path: the CPU pool is forked before CUDA is initialised and only computes
         photometry at covered tile centres; the main process owns the device, the geometry and the sums.
+        ``subset`` (sorted ratchet indices, whole nights) runs only those ratchets of the plan, keeping their
+        plan-wide indices, seeds and draws: one shard of a span (see :func:`shard_ratchets`).  The night's
+        quantiles are taken on the host in a background thread while the next night runs.
         """
         import json
         import os
@@ -591,17 +610,32 @@ class Survey:
             acc = MinipixAccumulator(eng, outdir)
             owned = owned_mask(eng.tanseg_id, xp)
             h = (lambda a: a.get()) if xp is not np else (lambda a: np.asarray(a))
-            nights_out, n_done, n_total = [], 0, len(t_first)
+            order = np.arange(len(t_first)) if subset is None else np.asarray(subset, int)
+            nights_out, n_done, n_total = [], 0, len(order)
             current_night = None
             night_moon, night_fast, night_atm = [], [], []
+            from concurrent.futures import ThreadPoolExecutor
+
+            # the night's host-side quantiles run here while the main thread goes on with the next night
+            summarizer = ThreadPoolExecutor(max_workers=1)
+            night_queue = []  # (night, summary without the quantiles, future of the quantiles), in night order
+
+            def drain(keep):
+                while len(night_queue) > keep or (night_queue and night_queue[0][2].done()):
+                    night, rest, fut = night_queue.pop(0)
+                    summary = {**fut.result(), **rest}
+                    nights_out.append(summary)
+                    self.log.info(
+                        f"Night {night}: " + ", ".join(f"{k} {v}" for k, v in summary.items() if "median" in k)
+                    )
 
             def finish_night(night):
                 import time as _time
 
                 t0 = _time.time()
-                summary = self._exact_night_summary(eng, acc, owned, band_zeropoints)
+                host = self._exact_night_gather(eng, acc, owned, band_zeropoints)
                 t1 = _time.time()
-                summary.update(acc.end_night(night, owned))
+                summary = acc.end_night(night, owned)
                 if xp is not np:  # hand cached blocks back so later nights and library temporaries have room
                     xp.get_default_memory_pool().free_all_blocks()
                 self.log.info(f"Night {night} summary {t1 - t0:.1f} s, flush {_time.time() - t1:.1f} s.")
@@ -627,12 +661,12 @@ class Survey:
                 night_atm.clear()
                 sample_gpu()
                 summary["gpu_device_used_peak_bytes"] = int(gpu["peak_used"])
-                nights_out.append(summary)
-                self.log.info(f"Night {night}: " + ", ".join(f"{k} {v}" for k, v in summary.items() if "median" in k))
+                night_queue.append((night, summary, summarizer.submit(self._exact_night_quantiles, host)))
+                drain(keep=1)
 
             batch = max(2, 2 * cfg.nproc)
             for s0 in range(0, n_total, batch):
-                idx = list(range(s0, min(s0 + batch, n_total)))
+                idx = [int(i) for i in order[s0 : s0 + batch]]
                 pending, tasks = {}, []
                 for i in idx:
                     p = eng.pairs(icrs_to_array_rotation(t_first[i], float(theta_first[i])))
@@ -795,7 +829,9 @@ class Survey:
                 self.log.info(f"Progress: {n_done}/{n_total} ratchets ({100 * n_done / n_total:.1f}%)")
             if current_night is not None:
                 finish_night(current_night)
+            drain(keep=0)
         finally:
+            summarizer.shutdown(wait=True, cancel_futures=True)
             pool.close()
             pool.join()
         manifest = {
@@ -804,6 +840,7 @@ class Survey:
             "tessellation": f"HDPS tanseg/minipix via skymap_shim (panoptes {PANOPTES_COMMIT})",
             "bands": eng.bands,
             "n_ratchets": int(n_total),
+            "ratchets": None if subset is None else [int(order[0]), int(order[-1])],
             "band_zeropoints": band_zeropoints,
             "depth_convention": (
                 "full system: exact eta(X) (optics x QE x atmosphere^X under the filter) x grey transparency draw; "
@@ -835,6 +872,10 @@ class Survey:
 
         Full-system limiting magnitude median / p16 / p84, and n_obs (all, base-cadence, fast-cadence).
         """
+        return self._exact_night_quantiles(self._exact_night_gather(eng, acc, owned, band_zeropoints, chunk))
+
+    def _exact_night_gather(self, eng, acc, owned, band_zeropoints, chunk: int = 4096) -> dict:
+        """Copy the night's per-minipix limiting magnitude and n_obs per band (covered, owned) to the host."""
         from .tanseg_coverage import FAST_UNIT
 
         cfg = self._config
@@ -863,6 +904,14 @@ class Survey:
                 b1 = (n1 if not isinstance(n1, float) else 0.0 * n60)[ok].astype(xp.float32)
                 nobs60.append(b60.get() if xp is not np else b60)
                 nobs1.append(b1.get() if xp is not np else b1)
+            out[band] = (mags, nobs, nobs60, nobs1)
+        return out
+
+    @staticmethod
+    def _exact_night_quantiles(gathered: dict) -> dict:
+        """Median / p16 / p84 limiting magnitude and n_obs per band from :meth:`_exact_night_gather` (host only)."""
+        out = {}
+        for band, (mags, nobs, nobs60, nobs1) in gathered.items():
             m = np.concatenate(mags) if mags else np.zeros(0, np.float32)
             n = np.concatenate(nobs) if nobs else np.zeros(0, np.float32)
             if len(m) == 0:
@@ -882,8 +931,12 @@ class Survey:
             )
         return out
 
-    def run(self, seed=None):
-        """Run the survey simulation."""
+    def run(self, seed=None, shard=None):
+        """Run the survey simulation.
+
+        ``shard = (k, n)`` runs only shard k of n of the plan (exact coverage): whole nights, every ratchet with
+        the seed and draws it has in the full run; :mod:`argus_sim.survey_driver` merges the shards.
+        """
         cfg = self._config
         rng = np.random.default_rng(seed)
         # Ratchets follow the exact schedule: ratchet_len-minute blocks on UTC boundaries,
@@ -1024,7 +1077,10 @@ class Survey:
                 seeing_std,
                 band_zeropoints,
                 solar=solar,
+                subset=None if shard is None else shard_ratchets(nights, *shard),
             )
+        if shard is not None:
+            raise ValueError("shards need survey.coverage = 'exact'")
         if cfg.survey.coverage != "moc":
             raise ValueError(f"survey.coverage must be 'exact' or 'moc', not {cfg.survey.coverage!r}")
         if cfg.telescope.psf_assignment_path:
