@@ -274,7 +274,9 @@ class Survey:
         )
         all_filters = {band: True for band in cfg.filter_strategy.options}
         tp_loss = cfg.telescope.throughput_loss
-        self.throughputs = SystemThroughput(throughput_loss=tp_loss, filters=all_filters)
+        self.throughputs = SystemThroughput(
+            throughput_loss=tp_loss, filters=all_filters, atmosphere_file=cfg.observatory.atmosphere_file
+        )
         self.ab = ABPhot(collecting_area=self.collecting_area, throughput_loss=tp_loss, throughput=self.throughputs)
 
         if cfg.telescope.psf_model == "delivered":
@@ -906,6 +908,7 @@ class Survey:
                 "enclosure_seeing_path": cfg.observatory.enclosure_seeing_path,
                 "enclosure_seeing_clip_arcsec": cfg.observatory.enclosure_seeing_clip_arcsec,
             },
+            "atmosphere_file": os.path.basename(self.throughputs.atmosphere_file),
             "camera_downtime": (
                 {"uptime_prob": cfg.uptime.engineering_uptime_prob} if cfg.uptime.camera_downtime else None
             ),

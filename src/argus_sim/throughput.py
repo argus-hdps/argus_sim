@@ -45,6 +45,9 @@ class SystemThroughput:
         The directory containing throughput data files. Default is None.
     throughput_loss : float, optional
         Multiplicative degradation of the optics efficiency. Default is 1.0.
+    atmosphere_file : str, optional
+        Zenith transmission file (in ``throughputs_dir`` unless absolute).  Default: the configuration's
+        ``observatory.atmosphere_file``.
     filters : Dict[str, bool], optional
         Dictionary specifying which filters to include. Keys are filter names,
         values are booleans. Default enables all filters.
@@ -74,6 +77,7 @@ class SystemThroughput:
         throughputs_dir: Optional[str] = None,
         throughput_loss: float = 1.0,
         filters: Optional[Dict[str, bool]] = None,
+        atmosphere_file: Optional[str] = None,
     ) -> None:
         """Initialize the SystemThroughput object."""
         if throughputs_dir is None:
@@ -101,7 +105,15 @@ class SystemThroughput:
 
         tp_dir = Path(throughputs_dir)
         qe = asc.read(str(tp_dir / "imx455_qe.csv"))
-        modtran = asc.read(str(tp_dir / "pachon_modtran_atm_aerosols.txt"))
+        if atmosphere_file is None:  # the run's configuration (observatory.atmosphere_file)
+            from . import c as run_config  # not astropy.constants (``c`` in this module)
+
+            atmosphere_file = getattr(getattr(run_config, "observatory", None), "atmosphere_file", None)
+        atm_path = Path(atmosphere_file or "pachon_modtran_atm_aerosols.txt")
+        if not atm_path.is_absolute():
+            atm_path = tp_dir / atm_path
+        self.atmosphere_file = str(atm_path)
+        modtran = asc.read(str(atm_path))
 
         qe.sort("col1")
         modtran.sort("Wavelength(nm)")

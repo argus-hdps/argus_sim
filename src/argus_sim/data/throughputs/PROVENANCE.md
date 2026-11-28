@@ -14,6 +14,9 @@ are converted to nm at load time in `throughput.py` or `spectral_sky.py`.
 | File | Description | Units | Source |
 |------|-------------|-------|--------|
 | `pachon_modtran_atm_aerosols.txt` | Atmospheric transmission at AM=1.0 | nm, fraction 0–1 | Gemini Observatory MODTRAN model for Cerro Pachon (zenith) |
+| `mcdonald_adjusted_atm.txt` | Atmospheric transmission at AM=1.0, McDonald | nm, fraction 0–1 | The Pachon profile adjusted to McDonald by `python -m argus_sim.atmosphere`: Rayleigh (Hansen & Travis 1974) and O2 bands scaled to the ISA surface pressure at 2,070 m, plus an aerosol correction D (lambda/550 nm)^-N fitted to the 1960–1980 McDonald u, b, v means of Angione & de Vaucouleurs (1986, Table II) |
+
+`observatory.atmosphere_file` selects the profile (default: Pachon).
 
 ## Optics
 
