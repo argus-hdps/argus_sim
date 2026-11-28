@@ -120,11 +120,23 @@ def throughput_table(bands: list[str]) -> dict:
     ab = ABPhot(collecting_area=c.telescope.collecting_area, throughput_loss=c.telescope.throughput_loss, throughput=tp)
     bp = build_band_params(bands, tp, ab)
     grid = np.asarray(bp[bands[0]]["signal_tp_table"][0], np.float64)
-    return {
+    out = {
         "definition": "throughput = exp(interp(airmass, airmass_grid, log_tp[band])) x transparency",
         "airmass": grid.tolist(),
         "log_tp": [np.log(np.asarray(bp[b]["signal_tp_table"][1], np.float64)).tolist() for b in bands],
     }
+    if c.telescope.relative_illumination_path:
+        from ..throughput import load_relative_illumination
+
+        ri = load_relative_illumination(c.telescope.relative_illumination_path)
+        out["definition"] += (
+            " x interp(field_angle, relative_illumination.theta_deg[band], relative_illumination.rel_illum[band])"
+        )
+        out["relative_illumination"] = {
+            "theta_deg": [np.asarray(ri[b][0], np.float64).tolist() for b in bands],
+            "rel_illum": [np.asarray(ri[b][1], np.float64).tolist() for b in bands],
+        }
+    return out
 
 
 # ---------------------------------------------------------------------- stage 1 workers
@@ -292,7 +304,6 @@ def _tile(tid: int, d: dict, geom: g.Geometry, rat: dict) -> dict:
     if np.any(band != d["band"]):
         raise RuntimeError(f"Tile {tid}: a pair's band is not its OTA's band in the layout.")
     X = g.airmass(Rm, T)
-    thr = g.throughput(W["tp_table"], band, X, rat["transparency"][rpos])
     fa = np.empty(n)
     full = ~d["partial"]
     fa[full] = g.field_angle(geom, R[full], T[full], E[full], N[full], ota[full])
@@ -301,7 +312,6 @@ def _tile(tid: int, d: dict, geom: g.Geometry, rat: dict) -> dict:
     code = quantise(sig, W["quant"])
     worst = {
         "airmass": float(np.max(np.abs(X / d["airmass"] - 1), initial=0)),
-        "throughput": float(np.max(np.abs(thr / tp - 1), initial=0)),
         "sigma_bkg_e": float(np.max(np.abs(dequantise(code, W["quant"]) / sig - 1), initial=0)),
     }
     n_epochs = rat["n_epochs"][rpos].astype(np.float64)
@@ -324,6 +334,8 @@ def _tile(tid: int, d: dict, geom: g.Geometry, rat: dict) -> dict:
         acc.add(bp[p], weights[:, p], lo, hi)
     n_cov_bad += int(np.sum(d["n_covered"][full] != sh.N_MINIPIX))
     worst["field_angle"] = float(np.max(np.abs(fa - d["field_angle"]), initial=0))
+    thr = g.throughput(W["tp_table"], band, X, rat["transparency"][rpos], fa)
+    worst["throughput"] = float(np.max(np.abs(thr / tp - 1), initial=0))
 
     n_slots = rat["n_slots"][rpos]
     counts = {}

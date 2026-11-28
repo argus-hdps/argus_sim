@@ -225,10 +225,15 @@ def airmass(R_mid: np.ndarray, T: np.ndarray) -> np.ndarray:
     return pickering_airmass(np.degrees(np.arcsin(np.clip(V[:, 2], -1.0, 1.0))))
 
 
-def throughput(table: dict, band: np.ndarray, X: np.ndarray, transparency: np.ndarray) -> np.ndarray:
-    """Return the full-system signal throughput signal_throughput(band, X) x transparency.
+def throughput(
+    table: dict, band: np.ndarray, X: np.ndarray, transparency: np.ndarray, field_angle: np.ndarray | None = None
+) -> np.ndarray:
+    """Return the full-system signal throughput signal_throughput(band, X) x transparency [x V(band, field_angle)].
 
-    ``table`` holds ``airmass`` (the grid) and ``log_tp`` (one list per band index), from ``index.json``.
+    ``table`` holds ``airmass`` (the grid) and ``log_tp`` (one list per band index), from ``index.json``, and, for a
+    run with a relative-illumination curve, ``relative_illumination`` ({"theta_deg", "rel_illum"}, one list per
+    band index): the pair's throughput is then also scaled by the curve at its field angle (deg), as the run scales
+    it, and ``field_angle`` is required.
     """
     grid = np.asarray(table["airmass"], np.float64)
     out = np.empty(len(X), np.float64)
@@ -236,6 +241,15 @@ def throughput(table: dict, band: np.ndarray, X: np.ndarray, transparency: np.nd
         sel = band == b
         if sel.any():
             out[sel] = np.exp(np.interp(np.asarray(X, np.float64)[sel], grid, np.asarray(logt, np.float64)))
+    ri = table.get("relative_illumination")
+    if ri is not None:
+        if field_angle is None:
+            raise ValueError("This store's throughput includes relative illumination; pass field_angle.")
+        fa = np.asarray(field_angle, np.float64)
+        for b, (th, v) in enumerate(zip(ri["theta_deg"], ri["rel_illum"])):
+            sel = band == b
+            if sel.any():
+                out[sel] *= np.interp(fa[sel], np.asarray(th, np.float64), np.asarray(v, np.float64))
     return out * transparency
 
 

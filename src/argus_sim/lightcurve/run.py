@@ -225,7 +225,6 @@ class SurveyRun:
         X = g.airmass(self._rot_mid[rp], T)
         out = {
             "airmass": X,
-            "throughput": g.throughput(self._tp_table, cols["band"][rows], X, self._transparency[rp]),
             "field_angle": np.empty(n),
         }
         if n_covered:
@@ -241,6 +240,9 @@ class SurveyRun:
             out["field_angle"][p] = g.field_angle(self.geometry, R[p], T[p], E[p], N[p], ota[p], runs=runs)
             if n_covered:
                 out["n_covered"][p] = g.runs_count(*runs).sum(1)
+        out["throughput"] = g.throughput(
+            self._tp_table, cols["band"][rows], X, self._transparency[rp], out["field_angle"]
+        )
         return out
 
     def _slots(self, cols: dict, rows: np.ndarray, n_covered: bool = False) -> dict:
