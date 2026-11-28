@@ -199,7 +199,7 @@ def build_band_params(
     dict[str, dict]
         Keyed by band name, each value contains ``signal_tp_table``
         (airmass grid, throughput), ``signal_tp_no_atm``, ``atm_tp_am1``,
-        ``band_qe``, and ``sky`` (a `SpectralSky`).
+        ``band_qe``, ``sky`` (a `SpectralSky`) and ``lambda_eff_nm``.
 
     """
     band_params = {}
@@ -229,6 +229,11 @@ def build_band_params(
             "signal_tp_table": (_AIRMASS_GRID, eta / qe_b),
             "band_qe": band_qe,
             "sky": spectral_sky,
+            # Effective wavelength of an AB source's detected photons at airmass 1 (nm): the photon-rate-weighted mean
+            # wavelength, c / nu weighted by R QE T_atm dnu/nu.  Sets the band's seeing (seeing_wavelength_factor).
+            "lambda_eff_nm": float(
+                _integrate(resp * qe * atm * (2.99792458e17 / nu) / nu, nu) / _integrate(resp * qe * atm / nu, nu)
+            ),
         }
     return band_params
 

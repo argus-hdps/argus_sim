@@ -70,6 +70,65 @@ site_seeing = {
 }
 
 
+# Monthly seeing from the HET DIMM, 2004-01 to 2026-09 (all_het_dimm_asof_20260904, the ``fwhm35`` column, 1.82 M
+# samples at ~1 min with 0.2 < FWHM < 5 arcsec; 4,683 nights).  Statistics are of 15-min block medians (blocks with at
+# least 5 samples), month of the local night: ``median`` the median FWHM, ``sigma_night`` the spread of ln FWHM between
+# nightly means (nights with at least 8 blocks), ``sigma_within`` the spread of ln FWHM about the night's mean.  The
+# within-night residual decorrelates with lag as exp(-lag / ~60 min) (r = 0.79, 0.61, 0.36 at 15, 30, 60 min).
+# ``fwhm35`` is taken as zenith seeing for margin: if it is the FWHM at HET's fixed 35 deg zenith distance, zenith
+# seeing is 0.887 x these values.
+het_site_seeing = {
+    1: {"median": 1.220, "sigma_night": 0.244, "sigma_within": 0.224},
+    2: {"median": 1.125, "sigma_night": 0.234, "sigma_within": 0.206},
+    3: {"median": 1.060, "sigma_night": 0.223, "sigma_within": 0.202},
+    4: {"median": 1.035, "sigma_night": 0.202, "sigma_within": 0.210},
+    5: {"median": 1.040, "sigma_night": 0.195, "sigma_within": 0.184},
+    6: {"median": 1.080, "sigma_night": 0.188, "sigma_within": 0.183},
+    7: {"median": 0.960, "sigma_night": 0.170, "sigma_within": 0.167},
+    8: {"median": 0.920, "sigma_night": 0.140, "sigma_within": 0.160},
+    9: {"median": 0.955, "sigma_night": 0.168, "sigma_within": 0.177},
+    10: {"median": 1.015, "sigma_night": 0.218, "sigma_within": 0.203},
+    11: {"median": 1.110, "sigma_night": 0.249, "sigma_within": 0.231},
+    12: {"median": 1.230, "sigma_night": 0.266, "sigma_within": 0.219},
+}
+HET_SEEING_TAU_MIN = 60.0  # within-night correlation time of ln FWHM
+
+
+def het_seeing_by_ratchet(times, nights, seed=None, table=None, tau_min: float = HET_SEEING_TAU_MIN) -> np.ndarray:
+    """Zenith seeing FWHM (arcsec) per ratchet from the HET DIMM model (:data:`het_site_seeing`).
+
+    ln FWHM = ln median(month) + sigma_night z_night + sigma_within x(t), with z_night ~ N(0, 1) once per night and x a
+    unit-variance Ornstein-Uhlenbeck process in time with correlation time ``tau_min``, started stationary at the
+    night's first ratchet.  Each night has its own generator, seeded by (seed, night), so a shard or a sub-span draws
+    the same seeing as the full run.  ``times`` are the ratchets' (mid) times in time order, ``nights`` their nights.
+    """
+    table = het_site_seeing if table is None else table
+    nights = np.asarray(nights)
+    mjd = np.asarray(times.mjd, np.float64)
+    out = np.empty(len(nights))
+    for n in np.unique(nights):
+        idx = np.nonzero(nights == n)[0]
+        idx = idx[np.argsort(mjd[idx])]
+        rng = np.random.default_rng([0 if seed is None else int(seed), 4049, int(n)])
+        month = (times[idx[0]] - 6 * u.hour).datetime.month  # local night (UTC-6), as the table's months
+        par = table[month]
+        z = rng.normal()
+        x = np.empty(len(idx))
+        x[0] = rng.normal()
+        for k in range(1, len(idx)):
+            r = np.exp(-(mjd[idx[k]] - mjd[idx[k - 1]]) * 1440.0 / tau_min)
+            x[k] = r * x[k - 1] + np.sqrt(1.0 - r * r) * rng.normal()
+        out[idx] = np.exp(np.log(par["median"]) + par["sigma_night"] * z + par["sigma_within"] * x)
+    return out
+
+
+def seeing_wavelength_factor(lambda_eff_nm, ref_nm) -> float:
+    """Kolmogorov scaling of the seeing FWHM from ``ref_nm`` to ``lambda_eff_nm``: (lambda / ref)^-0.2; 1 if no ref."""
+    if ref_nm is None:
+        return 1.0
+    return float((float(lambda_eff_nm) / float(ref_nm)) ** -0.2)
+
+
 def seasonal_seeing_params(epoch):
     """Return (median, std) seeing in arcsec for the given epoch's season.
 

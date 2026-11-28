@@ -131,10 +131,12 @@ def configure(args: argparse.Namespace, workdir: str) -> dict:
 
 
 def night_table(manifest: dict) -> list[dict]:
-    """One row per night and band from an exact_manifest.json."""
+    """One row per night and band from an exact_manifest.json, plus the combined stack (band ``comb``) if present."""
     rows = []
+    from .survey import COMBINED_BAND
+
     for nt in manifest["nights"]:
-        for band in manifest["bands"]:
+        for band in list(manifest["bands"]) + [COMBINED_BAND]:
             if f"{band}_n_minipix" not in nt:
                 continue
             rows.append(
@@ -197,6 +199,41 @@ def span_summary(workdir: str, manifest: dict, chunk: int = 2048) -> dict:
             ns.append(n[ok].astype(np.float32))
         m, n = np.concatenate(mags), np.concatenate(ns)
         out[canonical_band(band)] = {
+            "n_minipix": int(len(m)),
+            "area_deg2": float(len(m) * MINIPIX_AREA_DEG2),
+            "median_limmag": float(np.median(m)),
+            "p16_limmag": float(np.percentile(m, 16)),
+            "p84_limmag": float(np.percentile(m, 84)),
+            "median_n_obs": float(np.median(n)),
+            "mean_n_obs": float(n.mean()),
+        }
+    if len(manifest["bands"]) == 2:  # matched flat-f_nu stack of both bands per minipix: m = 1.25 log10 sum 10^(0.8 m_b)
+        from .survey import COMBINED_BAND
+
+        mags, ns = [], []
+        for s in range(0, len(tid), chunk):
+            sl = slice(s, s + chunk)
+            tot, ntot = None, None
+            for b, band in enumerate(manifest["bands"]):
+                n60 = np.asarray(nobs[b, sl], np.float64)
+                n1 = np.asarray(nfast[b, sl], np.float64) * FAST_UNIT if nfast is not None else 0.0 * n60
+                n = n60 + n1
+                iv = np.asarray(ivar[b, sl], np.float64)
+                ok = (iv > 0) & (n > 0)
+                exp_per = np.where(ok, n60 * t60 + n1 * t1, 1.0) / np.where(ok, n, 1.0)
+                rate = snr / np.sqrt(np.where(ok, iv, 1.0)) / exp_per / zps[band]["band_qe"]
+                m = -2.5 * np.log10(rate / zps[band]["zp_photons_per_sec"])
+                term = np.where(ok, 10.0 ** (0.8 * m), 0.0)
+                tot = term if tot is None else tot + term
+                ntot = np.where(ok, n, 0.0) if ntot is None else ntot + np.where(ok, n, 0.0)
+            if not tot.any():
+                continue
+            own = owned_mask(tid[sl], xp)
+            ok = (tot > 0) & (own.get() if xp is not np else own)
+            mags.append((1.25 * np.log10(tot[ok])).astype(np.float32))
+            ns.append(ntot[ok].astype(np.float32))
+        m, n = np.concatenate(mags), np.concatenate(ns)
+        out[COMBINED_BAND] = {
             "n_minipix": int(len(m)),
             "area_deg2": float(len(m) * MINIPIX_AREA_DEG2),
             "median_limmag": float(np.median(m)),

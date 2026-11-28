@@ -19,7 +19,9 @@ from .observatory import (
     Observatory,
     observable_weather,
     pickering_airmass,
+    het_seeing_by_ratchet,
     seasonal_seeing_params,
+    seeing_wavelength_factor,
     seeing_at_airmass,
 )
 from .config import ConfigException
@@ -130,6 +132,15 @@ def solar_activity_by_ratchet(times: atime.Time, nights, seed=None) -> np.ndarra
         k = (dt.year - 2028) * 12 + dt.month - 1
         out[sel] = table[k] if 0 <= k < len(table) else rng.choice(table)
     return out
+
+
+# Night-summary key of the two bands' matched flat-f_nu stack (Survey._exact_night_gather_combined).
+COMBINED_BAND = "comb"
+
+
+def _at(x, i):
+    """``x[i]`` for a per-ratchet array (the HET seeing series), else ``x``."""
+    return float(x[i]) if isinstance(x, np.ndarray) else x
 
 
 _worker_survey = None
@@ -429,7 +440,8 @@ class Survey:
             # re-evaluates the sharpness per covering pair at the pair's own field angle from bkg_e.
             fa = random_field_angle(self.psf, rng)
             field_angle[sel] = fa
-            sharp = sharpness_at(tables[band], fa, seeing_at_airmass(seeing, airmass))
+            band_seeing = seeing * seeing_wavelength_factor(bp["lambda_eff_nm"], cfg.observatory.seeing_ref_wavelength_nm)
+            sharp = sharpness_at(tables[band], fa, seeing_at_airmass(band_seeing, airmass))
             bkg_e[sel] = (
                 cfg.telescope.readnoise**2
                 + cfg.telescope.dark_current * exptime.value
@@ -702,8 +714,8 @@ class Survey:
                             i,
                             t_mid[i],
                             band_params,
-                            seeing_mean,
-                            seeing_std,
+                            _at(seeing_mean, i),
+                            _at(seeing_std, i),
                             None,
                             int(seeds[i]),
                             int(n_dark[i]),
@@ -766,7 +778,13 @@ class Survey:
                     for b, (rb_h, sl) in seg_of.items():
                         band = eng.bands[b]
                         B, T, X = bkg_all[sl], tp_all[sl], X_all[sl]
-                        seeing_row = seeing_at_airmass(res["seeing"], X)
+                        seeing_row = seeing_at_airmass(
+                            res["seeing"]
+                            * seeing_wavelength_factor(
+                                band_params[band]["lambda_eff_nm"], cfg.observatory.seeing_ref_wavelength_nm
+                            ),
+                            X,
+                        )
                         ws = []
                         for k, (rows_p, sel_b, fa) in enumerate(((fr_h, fb == b, fa_full), (pr_h, pb == b, fa_part))):
                             pos = np.searchsorted(rb_h, rows_p[sel_b])
@@ -923,11 +941,57 @@ class Survey:
                 nobs60.append(b60.get() if xp is not np else b60)
                 nobs1.append(b1.get() if xp is not np else b1)
             out[band] = (mags, nobs, nobs60, nobs1)
+        if len(eng.bands) == 2:
+            out[COMBINED_BAND] = self._exact_night_gather_combined(eng, acc, owned, band_zeropoints, rows, chunk)
         return out
+
+    def _exact_night_gather_combined(self, eng, acc, owned, band_zeropoints, rows, chunk: int = 4096):
+        """Both bands' matched stack per minipix for a flat-f_nu (AB colour 0) source.
+
+        SNR^2 adds over the bands, so the combined limit is m = 1.25 log10(sum_b 10^(0.8 m_b)) over the bands that
+        cover the minipix (one band alone gives that band's limit).  Minipixes covered in either band count.
+        """
+        from .tanseg_coverage import FAST_UNIT
+
+        cfg = self._config
+        xp = eng.xp
+        mags, nobs, nobs60, nobs1 = [], [], [], []
+        for s in range(0, len(rows), chunk):
+            r = rows[s : s + chunk]
+            acc_sum = xp.zeros((len(r), acc.ivar.shape[-1]), xp.float64)
+            n_all, n60_all, n1_all = (xp.zeros_like(acc_sum) for _ in range(3))
+            for b, band in enumerate(eng.bands):
+                zp = band_zeropoints[band]["zp_photons_per_sec"]
+                qe = band_zeropoints[band]["band_qe"]
+                iv = acc.ivar[b, r].astype(xp.float64)
+                n60 = acc.nobs[b, r].astype(xp.float64)
+                n1 = acc.fast_units[b, r].astype(xp.float64) * FAST_UNIT if acc.fast_units is not None else 0.0 * n60
+                n = n60 + n1
+                ok = (iv > 0) & (n > 0)
+                exp_per = xp.where(ok, n60 * cfg.survey.base_cadence_s + n1 * cfg.survey.fast_cadence_s, 1.0) / xp.where(
+                    ok, n, 1.0
+                )
+                rate = cfg.survey.detection_snr / xp.sqrt(xp.where(ok, iv, 1.0)) / exp_per / qe
+                m = -2.5 * xp.log10(rate / zp)
+                acc_sum += xp.where(ok, 10.0 ** (0.8 * m), 0.0)
+                n_all += xp.where(ok, n, 0.0)
+                n60_all += xp.where(ok, n60, 0.0)
+                n1_all += xp.where(ok, n1, 0.0)
+            ok = (acc_sum > 0) & owned[r]
+            mag = (1.25 * xp.log10(acc_sum[ok])).astype(xp.float32)
+            for lst, v in ((mags, mag), (nobs, n_all[ok]), (nobs60, n60_all[ok]), (nobs1, n1_all[ok])):
+                v = v.astype(xp.float32)
+                lst.append(v.get() if xp is not np else v)
+        return (mags, nobs, nobs60, nobs1)
 
     @staticmethod
     def _exact_night_quantiles(gathered: dict) -> dict:
-        """Median / p16 / p84 limiting magnitude and n_obs per band from :meth:`_exact_night_gather` (host only)."""
+        from .tanseg_coverage import MINIPIX_AREA_DEG2
+
+        """Median / p16 / p84 limiting magnitude and n_obs per band from :meth:`_exact_night_gather` (host only).
+
+        Includes the combined flat-f_nu stack of both bands as band ``COMBINED_BAND`` when gathered.
+        """
         out = {}
         for band, (mags, nobs, nobs60, nobs1) in gathered.items():
             m = np.concatenate(mags) if mags else np.zeros(0, np.float32)
@@ -938,6 +1002,11 @@ class Survey:
             out.update(
                 {
                     f"{band}_n_minipix": int(len(m)),
+                    **(
+                        {f"{band}_area_deg2": float(len(m) * MINIPIX_AREA_DEG2)}
+                        if band == COMBINED_BAND
+                        else {}
+                    ),
                     f"{band}_median_limmag": q[1],
                     f"{band}_p16_limmag": q[0],
                     f"{band}_p84_limmag": q[2],
@@ -1082,6 +1151,16 @@ class Survey:
             raise ValueError(
                 f"survey.solar_activity_prior must be 'epoch' or 'fixed', not {cfg.survey.solar_activity_prior!r}"
             )
+        # HET seeing: the zenith FWHM of every ratchet is fixed up front (per-night generators, shard-safe) and handed
+        # to the workers as a zero-spread lognormal, so draw_atmosphere still consumes its normal deviate and the
+        # transparency draws match the Barker model's.
+        if cfg.observatory.seasonal_seeing and cfg.observatory.seeing_model == "het":
+            seeing_mean = het_seeing_by_ratchet(
+                ratchet_mid_list, nights, seed=seed, tau_min=cfg.observatory.seeing_tau_min
+            )
+            seeing_std = np.zeros(len(seeing_mean))
+        elif cfg.observatory.seeing_model != "barker":
+            raise ValueError(f"observatory.seeing_model must be 'barker' or 'het', not {cfg.observatory.seeing_model!r}")
         if cfg.survey.coverage == "exact":
             return self._run_exact(
                 ratchet_start_list,
@@ -1110,8 +1189,8 @@ class Survey:
                 ratchet_num,
                 t,
                 band_params,
-                seeing_mean,
-                seeing_std,
+                _at(seeing_mean, i),
+                _at(seeing_std, i),
                 hpx_to_keep,
                 int(ratchet_seeds[i]),
                 int(n_dark[i]),

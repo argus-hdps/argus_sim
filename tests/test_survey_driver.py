@@ -205,7 +205,7 @@ def test_run_with_local_scratch_copies_and_summarises(tmp_path, monkeypatch):
     for key in ("git_hash", "coverage", "ring_layout", "band_assignment", "ratchet_len", "reset_min", "seed"):
         assert key in prov
     assert prov["seed"] == 1 and prov["workdir"] != prov["outdir"]
-    assert len(s["nights"]) == 5 and set(s["span"]) == {"beta", "rho"}
+    assert len(s["nights"]) == 5 and set(s["span"]) == {"beta", "rho", "comb"}  # comb: the matched two-band stack
     with open(out / "night_summary.csv") as f:
         assert len(f.read().strip().splitlines()) == 6
 
@@ -291,7 +291,7 @@ def test_merge_shards(tmp_path, monkeypatch):
     man = json.loads((out / "exact_manifest.json").read_text())
     assert [nt["night"] for nt in man["nights"]] == [61205, 61206, 61207] and man["n_ratchets"] == 6
     assert man["gpu_device_used_peak_bytes"] == 101 and len(man["shards"]) == 2
-    assert len(s["nights"]) == 5 and set(s["span"]) == {"beta", "rho"} and "shard" not in s["settings"]
+    assert len(s["nights"]) == 5 and set(s["span"]) == {"beta", "rho", "comb"}  # comb: the matched two-band stack and "shard" not in s["settings"]
     with open(out / "night_summary.csv") as f:
         assert len(f.read().strip().splitlines()) == 6
     with pytest.raises(ValueError):  # not empty any more

@@ -64,6 +64,13 @@ class Observatory:
     # Seasonal seeing on by default: the DIMM seasons of Barker et al. (2003, 2003SPIE.4837..225B), winter apart from
     # the rest (see observatory.site_seeing).
     seasonal_seeing: bool = True
+    # Seeing model with seasonal_seeing: "barker" (observatory.site_seeing, one lognormal draw per ratchet) or "het"
+    # (observatory.het_site_seeing: monthly HET DIMM medians, a per-night offset and a within-night
+    # Ornstein-Uhlenbeck drift with correlation time seeing_tau_min).
+    seeing_model: str = "barker"
+    seeing_tau_min: float = 60.0
+    # Wavelength of the seeing values (nm): each band's FWHM is scaled by (lambda_eff / ref)^-0.2.  None: no scaling.
+    seeing_ref_wavelength_nm: Optional[float] = None
     solar_activity: float = 0.8  # dimensionless, 0.8 (solar min) to 2.0 (solar max)
     # Photometric (cloud-free) grey transparency, 1.0.  Not what Survey or ForwardMC draw: their per-ratchet
     # transparency is the cloud/cirrus model in forward_mc.DEFAULT_RATCHET_PRIORS.
