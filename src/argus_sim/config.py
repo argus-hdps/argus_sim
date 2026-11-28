@@ -71,6 +71,11 @@ class Observatory:
     seeing_tau_min: float = 60.0
     # Wavelength of the seeing values (nm): each band's FWHM is scaled by (lambda_eff / ref)^-0.2.  None: no scaling.
     seeing_ref_wavelength_nm: Optional[float] = None
+    # Enclosure + window seeing (Law 2026-04-01, 7 C setpoint): CSV with ``percentile`` and ``combined_arcsec``.  Drawn
+    # per ratchet, capped at enclosure_seeing_clip_arcsec, and added to the zenith site seeing as a 5/3-power sum
+    # (folded in at the zenith, so the airmass term scales it too: slightly conservative).  Needs seeing_model "het".
+    enclosure_seeing_path: Optional[str] = None
+    enclosure_seeing_clip_arcsec: float = 0.35
     solar_activity: float = 0.8  # dimensionless, 0.8 (solar min) to 2.0 (solar max)
     # Photometric (cloud-free) grey transparency, 1.0.  Not what Survey or ForwardMC draw: their per-ratchet
     # transparency is the cloud/cirrus model in forward_mc.DEFAULT_RATCHET_PRIORS.
@@ -82,7 +87,10 @@ class Uptime:
     """Estimates of uptime and weather parameters."""
 
     weather_model: Literal["random"] = "random"
+    # Probability that a camera is working in a given ratchet.  Used only when camera_downtime is true: each camera
+    # is then lost for each ratchet independently with probability 1 - engineering_uptime_prob (exact engine).
     engineering_uptime_prob: float = 0.98
+    camera_downtime: bool = False
     slew_len: float = 0.75  # minutes
     cam_fail_rate: float = 0.0
     cam_dead_time: float = 0.01  # seconds

@@ -75,3 +75,20 @@ def test_combined_flat_fnu_limit():
     comb = 1.25 * np.log10(np.where(ok, 10 ** (0.8 * m), 0.0).sum(1))
     assert comb[0] == pytest.approx(20.0 + 1.25 * np.log10(2))
     assert comb[1] == pytest.approx(20.0)
+
+
+def test_enclosure_seeing_draws_and_sum(tmp_path):
+    """Inverse-CDF draws follow the percentile table and are capped; FWHMs add as a 5/3-power sum."""
+    from argus_sim.observatory import add_seeing, enclosure_seeing_by_ratchet, load_enclosure_seeing
+
+    p = tmp_path / "enc.csv"
+    p.write_text("percentile,combined_arcsec\n10,0.01\n50,0.05\n90,0.25\n99,0.42\n")
+    tab = load_enclosure_seeing(str(p))
+    e = enclosure_seeing_by_ratchet(tab, 20000, np.arange(20000), clip_arcsec=0.35)
+    assert np.median(e) == pytest.approx(0.05, abs=0.005)
+    assert np.percentile(e, 90) == pytest.approx(0.25, abs=0.02)
+    assert e.max() <= 0.35 and (e == 0.35).mean() == pytest.approx(0.05, abs=0.01)
+    np.testing.assert_array_equal(e[100:200], enclosure_seeing_by_ratchet(tab, 20000, np.arange(20000), 0.35)[100:200])
+    assert add_seeing(1.0, 0.0) == pytest.approx(1.0)
+    assert add_seeing(1.0, 1.0) == pytest.approx(2 ** 0.6)
+    assert add_seeing(1.05, 0.25) == pytest.approx((1.05 ** (5 / 3) + 0.25 ** (5 / 3)) ** 0.6)

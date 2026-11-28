@@ -19,7 +19,10 @@ from .observatory import (
     Observatory,
     observable_weather,
     pickering_airmass,
+    add_seeing,
+    enclosure_seeing_by_ratchet,
     het_seeing_by_ratchet,
+    load_enclosure_seeing,
     seasonal_seeing_params,
     seeing_wavelength_factor,
     seeing_at_airmass,
@@ -674,6 +677,7 @@ class Survey:
                     summary["transparency_median"] = float(np.median(a[:, 1]))
                     summary["solar_activity"] = float(a[0, 2])
                     summary["moon_masked_pairs"] = int(a[:, 3].sum())
+                    summary["camera_ratchets_down"] = int(a[:, 4].sum())
                 night_moon.clear()
                 night_fast.clear()
                 night_atm.clear()
@@ -748,6 +752,17 @@ class Survey:
                     mt = xp.asarray(masked_tile)
                     kf, kp = ~mt[p.full_row], ~mt[p.part_row]
                     n_masked = int(h((~kf).sum())) + int(h((~kp).sum()))
+                    # camera downtime: each camera is lost for this ratchet with probability 1 - uptime, drawn from
+                    # the ratchet's own seed (shard-safe); its pairs are dropped like moon-masked ones
+                    if cfg.uptime.camera_downtime:
+                        up = np.random.default_rng([int(seeds[i]), 7919]).random(len(eng.ota_band)) < (
+                            cfg.uptime.engineering_uptime_prob
+                        )
+                        n_down_ota = int((~up).sum())
+                        up = xp.asarray(up)
+                        kf, kp = kf & up[p.full_ota], kp & up[p.part_ota]
+                    else:
+                        n_down_ota = 0
                     p = RatchetPairs(
                         full_row=p.full_row[kf],
                         full_ota=p.full_ota[kf],
@@ -824,7 +839,7 @@ class Survey:
                     fast = res["exptime_s"] < cfg.survey.base_cadence_s
                     night_moon.append(float(res.get("moon_frac", np.nan)))
                     night_fast.append(bool(fast))
-                    night_atm.append((res["seeing"], res["transparency"], res["solar_activity"], n_masked))
+                    night_atm.append((res["seeing"], res["transparency"], res["solar_activity"], n_masked, n_down_ota))
                     acc.add(p, inv, int(res["n_epochs"]), fast=fast)
                     write_epoch_record(
                         os.path.join(outdir, "epochs", f"ratchet_{i:07d}.npz"),
@@ -883,6 +898,17 @@ class Survey:
             "psf_sensor_signs": list(cfg.telescope.psf_sensor_signs),
             "psf_sharpness_key": None if ota_tab is None else ota_tab.key,
             "image_motion": None if motion is None else motion.manifest(),
+            "seeing": {
+                "model": cfg.observatory.seeing_model if cfg.observatory.seasonal_seeing else "fixed",
+                "tau_min": cfg.observatory.seeing_tau_min,
+                "ref_wavelength_nm": cfg.observatory.seeing_ref_wavelength_nm,
+                "lambda_eff_nm": {b: band_params[b]["lambda_eff_nm"] for b in band_params},
+                "enclosure_seeing_path": cfg.observatory.enclosure_seeing_path,
+                "enclosure_seeing_clip_arcsec": cfg.observatory.enclosure_seeing_clip_arcsec,
+            },
+            "camera_downtime": (
+                {"uptime_prob": cfg.uptime.engineering_uptime_prob} if cfg.uptime.camera_downtime else None
+            ),
             "relative_illumination": None
             if illum is None
             else {
@@ -1159,7 +1185,17 @@ class Survey:
                 ratchet_mid_list, nights, seed=seed, tau_min=cfg.observatory.seeing_tau_min
             )
             seeing_std = np.zeros(len(seeing_mean))
-        elif cfg.observatory.seeing_model != "barker":
+            if cfg.observatory.enclosure_seeing_path:
+                enc = enclosure_seeing_by_ratchet(
+                    load_enclosure_seeing(cfg.observatory.enclosure_seeing_path),
+                    len(seeing_mean),
+                    ratchet_seeds,
+                    cfg.observatory.enclosure_seeing_clip_arcsec,
+                )
+                seeing_mean = add_seeing(seeing_mean, enc)
+        elif cfg.observatory.enclosure_seeing_path:
+            raise ValueError("observatory.enclosure_seeing_path needs observatory.seeing_model = 'het'")
+        if cfg.observatory.seeing_model not in ("barker", "het"):
             raise ValueError(f"observatory.seeing_model must be 'barker' or 'het', not {cfg.observatory.seeing_model!r}")
         if cfg.survey.coverage == "exact":
             return self._run_exact(

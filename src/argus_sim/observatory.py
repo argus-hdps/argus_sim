@@ -122,6 +122,35 @@ def het_seeing_by_ratchet(times, nights, seed=None, table=None, tau_min: float =
     return out
 
 
+def load_enclosure_seeing(path: str) -> tuple[np.ndarray, np.ndarray]:
+    """Enclosure-seeing percentile table (``percentile``, ``combined_arcsec``): CDF fractions and FWHM, from 0."""
+    import csv
+
+    with open(path) as f:
+        rows = [(float(r["percentile"]), float(r["combined_arcsec"])) for r in csv.DictReader(f)]
+    q = np.array([0.0] + [r[0] / 100.0 for r in rows] + [1.0])
+    v = np.array([0.0] + [r[1] for r in rows] + [rows[-1][1]])
+    if np.any(np.diff(q) <= 0) or np.any(np.diff(v) < 0):
+        raise ValueError(f"{path}: percentiles and FWHM must increase")
+    return q, v
+
+
+def enclosure_seeing_by_ratchet(table, n: int, seeds, clip_arcsec: float) -> np.ndarray:
+    """One enclosure-seeing FWHM (arcsec) per ratchet: inverse-CDF draw from ``table``, capped at ``clip_arcsec``.
+
+    Ratchet i draws from its own generator (seeds[i]), so shards draw what the full run does.
+    """
+    q, v = table
+    u = np.array([np.random.default_rng([int(seeds[i]), 5303]).random() for i in range(n)])
+    return np.minimum(np.interp(u, q, v), clip_arcsec)
+
+
+def add_seeing(a, b, power: float = 5.0 / 3.0):
+    """Combine two independent turbulence FWHMs as (a^p + b^p)^(1/p), p = 5/3 (Kolmogorov r0 addition)."""
+    a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
+    return (a**power + b**power) ** (1.0 / power)
+
+
 def seeing_wavelength_factor(lambda_eff_nm, ref_nm) -> float:
     """Kolmogorov scaling of the seeing FWHM from ``ref_nm`` to ``lambda_eff_nm``: (lambda / ref)^-0.2; 1 if no ref."""
     if ref_nm is None:
