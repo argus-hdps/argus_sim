@@ -175,7 +175,7 @@ def _init_worker(cradle, config=None, sharpness_tables=None):
 
 
 def _process_ratchet_mp(args):
-    """Standalone function for multiprocessing."""
+    """Pool task: run one ratchet on this worker's Survey; returns (ratchet_num, result)."""
     (ratchet_num, t, band_params, seeing_mean, seeing_std, hpx_to_keep, rng_seed, n_dark, grid_tab, solar) = args
     result = _worker_survey._proc_ratchet(
         ratchet_num,
@@ -211,15 +211,10 @@ def shard_ratchets(nights, k: int, n: int) -> np.ndarray:
 class Survey:
     """Schedule-driven survey simulation.
 
-    Takes a concrete observing schedule (list of ratchet start times) and
-    computes limiting magnitude at every HEALPix pixel at every ratchet
-    using real ephemeris for sky brightness components.  Instrument
-    parameters are fixed from :class:`~argus_sim.config.Config`.
-
-    The output is a time-resolved depth map: one depth per HEALPix pixel
-    per ratchet over the full survey duration.  Use this to answer "given
-    this specific observing schedule and pointing strategy, what does the
-    survey achieve?"
+    Takes the ratchet schedule (:class:`~argus_sim.coverage_exact.Schedule`) and, with the exact engine
+    (default), writes per-ratchet epoch records on the HDPS tanseg/minipix grid, per-minipix run totals and
+    nightly summaries; with ``coverage = "moc"``, per-window HEALPix depth maps.  Sky brightness comes from
+    the real ephemeris; instrument parameters are fixed from :class:`~argus_sim.config.Config`.
 
     For uncertainty propagation over instrument parameters, see
     :class:`~argus_sim.forward_mc.ForwardMC`, which varies the instrument
@@ -234,7 +229,7 @@ class Survey:
         with_cradle: Optional[bool] = True,
         config: Config | None = None,
     ) -> None:
-        """Initialize the Survey object.
+        """Set up the site, instrument, throughput and PSF models from ``config``.
 
         Parameters
         ----------
@@ -243,7 +238,7 @@ class Survey:
         end : astropy.time.Time, optional
             Survey end time. Defaults to config value.
         with_cradle : bool, optional
-            Whether to build the CradlePointing grid. Default True.
+            Build the CradlePointing grid (MOC engine only). Default True.
         config : Config, optional
             Configuration object. Falls back to the global ``c`` singleton
             when not provided.
@@ -773,8 +768,9 @@ class Survey:
                         part_mask=p.part_mask[kp],
                         n_tiles_in_view=p.n_tiles_in_view,
                     )
-                    # Full-system weight per covering pair: T^2 x sharpness / B, the sharpness at the
-                    # pair's own field angle in its OTA and at the seeing at the tile's airmass (zenith draw x X^0.6).
+                    # Full-system weight per covering pair: T^2 x sharpness / B, with T and B scaled by the relative
+                    # illumination at the pair's field angle, and the sharpness at that field angle in its OTA and at
+                    # seeing x (lambda/ref)^-0.2 x X^0.6.
                     # With per-OTA tables: on the pair's OTA's own table, at its sensor position (mm).
                     if ota_tab is None:
                         fa_full, fa_part = (h(a) for a in eng.pair_field_angles(p, R))
@@ -1015,12 +1011,12 @@ class Survey:
 
     @staticmethod
     def _exact_night_quantiles(gathered: dict) -> dict:
-        from .tanseg_coverage import MINIPIX_AREA_DEG2
-
         """Median / p16 / p84 limiting magnitude and n_obs per band from :meth:`_exact_night_gather` (host only).
 
         Includes the combined flat-f_nu stack of both bands as band ``COMBINED_BAND`` when gathered.
         """
+        from .tanseg_coverage import MINIPIX_AREA_DEG2
+
         out = {}
         for band, (mags, nobs, nobs60, nobs1) in gathered.items():
             m = np.concatenate(mags) if mags else np.zeros(0, np.float32)

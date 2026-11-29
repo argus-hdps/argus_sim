@@ -1,7 +1,7 @@
 """Per-filter HealSparse coverage maps.
 
-Builds sparse HEALPix maps that track how many cameras observe each sky
-pixel in each filter band, using alt/az coordinates so the filter pattern
+Builds sparse HEALPix maps of which sky pixels each filter band covers,
+using alt/az coordinates so the filter pattern
 is fixed to the instrument frame regardless of observation time.
 """
 
@@ -21,7 +21,7 @@ def build_filter_maps(
     moc_depth: int,
     nside_sparse: int,
 ) -> dict[str, hsp.HealSparseMap]:
-    """Build per-filter HealSparse hit-count maps from a camera table.
+    """Build per-filter HealSparse coverage maps (1 where covered) from a camera table.
 
     Maps are constructed in alt/az space so the filter pattern is fixed
     to the instrument frame.
@@ -43,8 +43,9 @@ def build_filter_maps(
     Returns
     -------
     dict[str, HealSparseMap]
-        Mapping from filter name to a HealSparse map of camera hit counts
-        (dtype int16).
+        Mapping from filter name to an int16 HealSparse map: 1 where the
+        band's camera boxes cover the pixel (their union, not a camera
+        count; >1 only when ``nside_sparse < 2**moc_depth``).
 
     """
     filters = sorted(set(cam_table["filter"]))
@@ -112,11 +113,9 @@ def filter_at_pixels(
 ) -> np.ndarray:
     """Return the dominant filter at each sky position.
 
-    For pixels covered by multiple filters, the filter with the highest
-    camera count wins; ties go to the alphabetically first filter name.
-    Adjacent filter strips overlap by one camera each, so every contested
-    pixel in a strip layout is a tie -- use :func:`rows_per_filter` when
-    each covering band must be kept.  Positions are given in alt/az to
+    The maps hold coverage, not camera counts, so where several filters
+    cover a pixel the alphabetically first wins; use
+    :func:`rows_per_filter` when each covering band must be kept.  Positions are given in alt/az to
     match the instrument-frame filter maps.
 
     Parameters
@@ -168,7 +167,7 @@ def rows_per_filter(
     table : astropy.table.Table
         One row per pixel with ``az`` and ``alt`` columns in degrees.
     filter_maps : dict[str, HealSparseMap]
-        Per-filter camera hit-count maps from :func:`build_filter_maps`.
+        Per-filter coverage maps from :func:`build_filter_maps`.
 
     """
     az_deg = np.asarray(table["az"].data, dtype=np.float64)

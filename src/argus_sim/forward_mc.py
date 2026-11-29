@@ -45,8 +45,8 @@ log = logging.getLogger(__name__)
 # Monthly weather statistics derived from site_weather lookup table
 # ---------------------------------------------------------------------------
 
-# Each month has 3 weekly clear-fraction measurements (days 1, 11, 21).
-# μ_month = mean of the 3 weeks; σ_month = std of the 3 weeks.
+# Each month has 3 ~10-day clear-fraction entries (days 1, 11, 21).
+# μ_month = mean of the 3 entries; σ_month = their std.
 MONTHLY_WEATHER_STATS: dict[int, tuple[float, float]] = {}
 for _mo in range(1, 13):
     _vals = np.array(list(site_weather[_mo].values()))
@@ -238,8 +238,7 @@ SOLAR_ACTIVITY_2028_2033: list[float] = [
 # Per-sample priors: fixed for a given MC draw (array/environment properties).
 # Read noise and dark current use camera-level priors: the central value is the
 # per-pixel median from the IMX455 array (2025 lab campaign), and the spread
-# represents camera-to-camera variability (±10% default, configurable via
-# telescope.readnoise_variability and telescope.dark_current_variability).
+# (10%) represents camera-to-camera variability.
 # The per-pixel distributions are wider (Burr XII for readnoise, inverse-gamma
 # for dark current).
 # Optics throughput is fit to flat field percentiles (captures vignetting,
@@ -259,8 +258,9 @@ DEFAULT_SAMPLE_PRIORS = [
 # ~2.5% > 1.5 mag below the best-conditions throughput; an upper bound, as it includes fibre/seeing losses).
 CLOUD_TRANSPARENCY = {"photometric_fraction": 0.78, "median_mag": 0.378, "sigma_ln": 1.143, "max_mag": 2.0}
 
-# Per-ratchet priors: drawn fresh for each representative ratchet, as draw_atmosphere draws them.  The seeing follows the DIMM seasons of observatory.site_seeing (Barker et al. 2003), drawn per
-# epoch; this entry is its annual marginal (3 winter months in 12).
+# Per-ratchet priors: drawn fresh for each representative ratchet, as draw_atmosphere draws them.  The seeing
+# follows the DIMM seasons of observatory.site_seeing (Barker et al. 2003), drawn per epoch; this entry is its annual
+# marginal (3 winter months in 12).  HET-model survey runs fix the seeing per ratchet in survey.py instead.
 SEASONAL_SEEING_PRIOR = {
     "winter": site_seeing[1]["median"],
     "winter_sigma": site_seeing[1]["std"],
@@ -494,7 +494,7 @@ def draw_monthly_weather(
     """Draw a 12-element per-month clear-fraction vector.
 
     Each month is drawn from N(μ_month, σ_month) where μ and σ come
-    from the weekly site weather data. Values are clipped to [0, 1].
+    from the ~10-day site weather entries. Values are clipped to [0, 1].
 
     Parameters
     ----------

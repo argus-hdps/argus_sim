@@ -107,7 +107,7 @@ class SpectralSky:
         # with Rayleigh + Mie atmospheric scattering included.
         moon_template = _load_template(str(tp_dir / "moonlight_spectrum.csv"), wav)
 
-        # Artificial light: flat spectrum
+        # Artificial light: flat in photon flux per unit wavelength (ph/s/um), the template's units
         artif_template = np.ones_like(wav)
 
         # system_response leaves out the atmosphere transmission: the SkyCalc
@@ -136,11 +136,10 @@ class SpectralSky:
     def sky_electrons(self, airglow_s10, zodiacal_s10, starlight_s10, moon_s10, artif_s10, transparency=1.0):
         """Compute sky electron rate from per-component S_10 values.
 
-        Atmospheric transparency attenuates the three extraterrestrial
-        components (airglow, zodiacal, starlight) that must pass through
-        the atmosphere.  Moonlight and artificial light are
-        scattering-dominated and are not simply attenuated by
-        transparency.
+        Grey (cloud) transparency attenuates the components emitted above
+        the cloud layer (airglow, zodiacal, starlight).  Moonlight and
+        artificial light are scattered within the atmosphere and are not
+        attenuated by it.
 
         Parameters
         ----------
@@ -187,7 +186,7 @@ def build_band_params(
 
     Parameters
     ----------
-    bands : set[str]
+    bands : iterable of str
         Filter names (e.g. ``{"beta", "rho"}``).
     throughputs : SystemThroughput
         System throughput curves.

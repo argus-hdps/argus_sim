@@ -14,7 +14,7 @@ class NoiseBudget:
 
     def __init__(
         self,
-        read_noise: u.Quantity[u.electron] | None = 1.7 * u.electron,  # Electrons
+        read_noise: u.Quantity[u.electron] | None = 1.7 * u.electron,
         dark_current: u.Quantity[u.electron / u.second] = 0.0022 * u.electron / u.second,
     ) -> None:
         """Initialize the NoiseBudget object.
@@ -22,7 +22,8 @@ class NoiseBudget:
         Parameters
         ----------
         read_noise : Optional[u.Quantity[u.electron]], optional
-            The read noise of the system in electrons. Default is 1.7 electrons.
+            The read noise of the system in electrons. Default is 1.7 electrons; the survey and ForwardMC pass
+            ``telescope.readnoise`` instead.
         dark_current : u.Quantity[u.electron / u.second], optional
             The dark current of the system in electrons per second. Default is
             0.0022 electrons per second.
@@ -45,9 +46,9 @@ class NoiseBudget:
         eflux : u.Quantity[u.electron / u.second]
             The electron flux of the source.
         psf : npt.ArrayLike
-            The point spread function (PSF) of the source.
+            Sum-normalised PSF stamp of the source.
         eskyflux : u.Quantity[u.electron / u.second]
-            The electron flux of the sky background.
+            Sky electron rate per pixel.
         exptime : u.Quantity[u.second]
             The exposure time.
 
@@ -136,11 +137,11 @@ class NoiseBudget:
         coadd_n : float, optional
             The number of coadded exposures. Default is 1. Assumes every
             exposure has the same noise (the same sky brightness).
-        read_noise : float, optional
+        read_noise : u.Quantity[u.electron], optional
             The read noise of the system in electrons, if different from a
             single image or if coaddition logic has been handled externally.
             Default is None (uses instance read_noise).
-        dark_current : float, optional
+        dark_current : u.Quantity[u.electron / u.second], optional
             The dark current of the system in electrons per second, if different
             from a single image or if coaddition logic has been handled
             externally. Default is None (uses instance dark_current).
@@ -177,7 +178,7 @@ class NoiseBudget:
         # Derivation: CCD equation SNR = S / sqrt(S + B/s) where
         #   S = detected source electrons = F * t * eta  (F = above-atm flux,
         #       t = effective integration time = exptime * coadd_n, eta = throughput)
-        #   B = read_noise^2 + dark_electrons + sky_electrons  (per-pixel background)
+        #   B = coadd_n * (read_noise^2 + dark_electrons + sky_electrons)  (per-pixel background summed over the coadd)
         #   s = sharpness = sum(PSF^2)
         #
         # Squaring both sides:  SNR^2 * (S + B/s) = S^2

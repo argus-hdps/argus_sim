@@ -50,7 +50,8 @@ def pickering_airmass(alt_deg: np.ndarray | float) -> np.ndarray | float:
 #
 # Two caveats from the paper: the DIMMs sat at ground level, so these include a ground layer the telescope may not
 # see ("not quite lower limits" to the site performance); and the +/- values are the arcsec spread of the nightly
-# medians, which draw_seasonal_seeing uses as the sigma of a lognormal (a wider spread: 0.42 arcsec in winter).
+# medians, which survey and forward_mc (draw_atmosphere) use as the ln-sigma of a lognormal (a wider spread: 0.42
+# arcsec in winter).
 #
 # The model uses these numbers as given (0.93 / 1.24 by season, annual median 0.97 arcsec over 3 winter months in 12)
 # with the lognormal reading of the spread.
@@ -179,13 +180,11 @@ def seasonal_seeing_params(epoch):
     return params["median"], params["std"]
 
 
-# Clear-night fractions by month and ~10-day interval, from 19 years
+# Clear-night fractions by month and ~10-day interval, from 20 years
 # (2005-2024) of Clear Sky Chart archival data for a representative site (cleardarksky.com), which
 # derives cloud-cover predictions from the Canadian Meteorological Centre's
-# numerical weather model. Cross-validated against OpenWeatherMap hourly
-# cloud-cover records; the two sources agree within 3 percentage points in
-# all months. Annual-mean clear fraction ~68%, ranging from ~55% in late
-# summer (Jul-Aug convective storms) to ~80% in winter (Dec-Feb).
+# numerical weather model. Annual-mean clear fraction 0.68; monthly means
+# range from 0.57 (Sep) to 0.75 (May).
 site_weather = {
     1: {
         1: 0.75,
@@ -276,7 +275,7 @@ def observable_weather(epoch, rng=None):
 
 
 class LocalEphem:
-    """A class to handle local ephemerides calculations, including sunrise, sunset, moonrise, and moonset times.
+    """Sun and Moon rise/set times, Moon position and illumination at the site (astroplan).
 
     Methods
     -------
@@ -311,7 +310,7 @@ class LocalEphem:
         self.observer = astroplan.Observer(location=location, timezone=c.observatory.timezone)
 
     def sunset(self, day: atime.Time) -> atime.Time:
-        """Get the sunset time for the specified day.
+        """Last time before ``day`` that the Sun sank below survey.min_sun_alt (end of evening twilight).
 
         Parameters
         ----------
@@ -327,7 +326,7 @@ class LocalEphem:
         return self.observer.sun_set_time(day, horizon=c.survey.min_sun_alt * u.deg, which="previous")
 
     def sunrise(self, day: atime.Time) -> atime.Time:
-        """Get the sunrise time for the specified day.
+        """First time after ``day`` that the Sun rises above survey.min_sun_alt (start of morning twilight).
 
         Parameters
         ----------
@@ -401,19 +400,21 @@ class LocalEphem:
         Returns
         -------
         float
-            The illumination of the moon.
+            Illuminated fraction of the lunar disk (0-1).
 
         """
         return astroplan.moon_illumination(obstime)
 
 
 class Observatory:
-    """A class to handle observatory-related calculations, including sky brightness and weather verification.
+    """Site location, weather limits and the V-band sky-brightness component model.
 
     Methods
     -------
     owm_weather_verification(weather)
         Check an OpenWeatherMap-style weather record against observing limits.
+    sky_components_at(alt_deg, az_deg, t, spaceman=False)
+        Sky brightness components (S_10) and Sun/Moon geometry at a given altitude, azimuth, and time.
     sky_brightness_at(alt_deg, az_deg, t, band="V", spaceman=False)
         Calculate the sky brightness at a given altitude, azimuth, and time.
 
@@ -573,7 +574,8 @@ class Observatory:
         extinction = 0.172
 
         # Airglow: Walker (1987), Eq. 1; scales with solar activity
-        # and airmass (van Rhijn factor ~ sec(z) for a thin emitting layer).
+        # and airmass (Pickering airmass; approximates the van Rhijn factor of a ~90 km layer to <4% above 30 deg
+        # altitude; no extinction applied).
         airglow = (145.0 + 130.0 * (s_sun - 0.8) / 1.2) * airmass
 
         # Zodiacal light: Leinert et al. (1998, A&AS 127, 1), Table 17:
@@ -659,7 +661,7 @@ class Observatory:
     ) -> tuple[float, float, float, float, float]:
         """Calculate the sky brightness at a given altitude, azimuth, and time.
 
-        Adapted from a script by NML, with a low Earth orbit option and vectorized calculations.
+        Vectorised over alt/az; spaceman=True gives the low-Earth-orbit sky.
 
         Parameters
         ----------
@@ -677,7 +679,8 @@ class Observatory:
         Returns
         -------
         tuple
-            Sky brightness (mag per square arcsecond in ``band``), Moon distance (deg), Moon altitude (deg),
+            Sky brightness (V mag/arcsec^2; for another ``band``, shifted by the band/V sky electron-rate ratio,
+            not referred to the band's AB zero point), Moon distance (deg), Moon altitude (deg),
             Sun altitude (deg) and lunar illumination fraction.
 
         """

@@ -25,29 +25,7 @@ if TYPE_CHECKING:
 
 @jit(nopython=True)
 def gaus2d(x: float, y: float, mx: float, my: float, sx: float, sy: float) -> float:
-    """Calculate the value of a 2D Gaussian function at given coordinates.
-
-    Parameters
-    ----------
-    x : float
-        The x-coordinate.
-    y : float
-        The y-coordinate.
-    mx : float
-        The mean of the Gaussian in the x-direction.
-    my : float
-        The mean of the Gaussian in the y-direction.
-    sx : float
-        The standard deviation of the Gaussian in the x-direction.
-    sy : float
-        The standard deviation of the Gaussian in the y-direction.
-
-    Returns
-    -------
-    float
-        The value of the 2D Gaussian function at the given coordinates.
-
-    """
+    """Normalised 2-D Gaussian with means (mx, my) and per-axis sigmas (sx, sy), evaluated at (x, y)."""
     return (
         1.0 / (2.0 * np.pi * sx * sy) * np.exp(-((x - mx) ** 2.0 / (2.0 * sx**2.0) + (y - my) ** 2.0 / (2.0 * sy**2.0)))
     )
@@ -93,21 +71,20 @@ class GaussianPSF:
         Parameters
         ----------
         stamp_size : Optional[int], optional
-            The size of the stamp in arcseconds. Default is 28.
+            Stamp width in arcsec (callers pass survey.stamp_size, in pixels; the two agree only at ~1"/px).
+            Default 28.
         stamp_resolution : Optional[float], optional
-            The resolution of the stamp in arcseconds. Default is 0.1.
+            Target subsample size in arcsec, rounded so a whole number of subsamples fits one detector pixel.
+            Default 0.1.
         plate_scale : Optional[float], optional
             The plate scale in arcseconds per pixel. Default is 1.007.
         pixel_size : Optional[float], optional
             The size of the pixels in microns. Default is 3.76.
         rms_spot_size : Optional[float], optional
-            The RMS spot size in microns. Default is 3.2.
+            Per-axis Gaussian sigma of the optics in microns (a radial RMS spot size is sqrt(2) larger).
+            Default 3.2.
         base_psf : Optional[str], optional
             The base PSF type. Default is "gauss".
-
-        Returns
-        -------
-        None
 
         """
         self.log = get_logger(__name__)
@@ -135,13 +112,13 @@ class GaussianPSF:
         Parameters
         ----------
         seeing : float
-            The seeing value.
+            Atmospheric seeing FWHM in arcsec (0 for none).
         mx : float, optional
-            The mean of the Gaussian in the x-direction. Default is 0.
+            Centre offset in x, arcsec. Default 0.
         my : float, optional
-            The mean of the Gaussian in the y-direction. Default is 0.
+            Centre offset in y, arcsec. Default 0.
         return_fwhm : bool, optional
-            Whether to return the full width at half maximum (FWHM). Default is True.
+            If True, also return the delivered half-flux diameter (arcsec). Default True.
         **kwargs
             Ignored. Accepts ``band``, ``rng``, and ``return_optical_hfd``
             for interface compatibility with DeliveredPSF.
@@ -151,7 +128,7 @@ class GaussianPSF:
         np.ndarray
             The downscaled PSF.
         float, optional
-            The FWHM if return_fwhm is True.
+            The half-flux diameter in arcsec, if return_fwhm is True.
 
         """
         return_optical_hfd = kwargs.get("return_optical_hfd", False)
@@ -190,7 +167,7 @@ class GaussianPSF:
         Parameters
         ----------
         seeing : float
-            The seeing value.
+            Atmospheric seeing FWHM, arcsec.
         rate : u.Quantity[u.arcsec / u.second]
             The drift rate in arcseconds per second.
         angle : u.Quantity[u.deg]
@@ -310,8 +287,6 @@ def elongate_psf(
         return psf
 
     kernel = _line_kernel(length_px, angle_deg)
-    from scipy.signal import fftconvolve
-
     convolved = fftconvolve(psf, kernel, mode="same")
     convolved /= convolved.sum()
     return convolved
@@ -360,9 +335,9 @@ def _match_ee50(
 
     The naive closed-form kernel (assuming Gaussian HFD scaling) undersizes
     the kernel for non-Gaussian PSFs such as a diffraction pattern
-    with side lobes.  This function uses bisection on the kernel sigma to match the
-    measured half-flux diameter to ``target_hfd`` within fractional
-    tolerance ``tol``.
+    with side lobes.  Bisects on the kernel sigma until the measured
+    half-flux diameter matches ``target_hfd`` within fractional tolerance
+    ``tol``.
 
     Parameters
     ----------
@@ -647,7 +622,8 @@ class DeliveredPSF:
             used.
         return_optical_hfd : bool
             If True, also return the optics-only HFD (before seeing
-            convolution, in microns) as a third element.
+            convolution) in microns as a third element (GaussianPSF
+            returns it in arcsec).
         field_angle_deg : float, optional
             Field angle (degrees from the OTA's optical axis) to evaluate at: the
             nearest tabulated angle is used.  When None (default) a random

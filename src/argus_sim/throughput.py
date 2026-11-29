@@ -1,4 +1,4 @@
-"""System throughput: QE, filter bandpasses, and first-order atmospheric extinction."""
+"""System throughput: QE, filters, optics efficiency, zenith atmospheric transmission, relative illumination."""
 
 from importlib.resources import files
 from pathlib import Path
@@ -37,7 +37,7 @@ OPTICS_EFFICIENCY: Dict[str, float] = {
 
 
 class SystemThroughput:
-    """A class to handle the system throughput for a telescope system.
+    """Filter, optics, QE and zenith-atmosphere curves on a common 300-1000 nm grid (and its frequency mirror).
 
     Parameters
     ----------
@@ -65,8 +65,8 @@ class SystemThroughput:
         The filter responses as a function of wavelength.
     freq : astropy.units.Quantity
         The frequency array.
-    qe_freq : numpy.ndarray
-        The quantum efficiency as a function of frequency.
+    qe_freq : astropy.units.Quantity
+        The quantum efficiency (electron / photon) as a function of frequency.
     filt_freq : dotdict
         The filter responses as a function of frequency.
 
@@ -83,7 +83,6 @@ class SystemThroughput:
         if throughputs_dir is None:
             throughputs_dir = str(files("argus_sim").joinpath("data", "throughputs"))
 
-        # Filter specs: file, x_col, y_col, x_scale, y_scale
         filter_files = {
             "beta": {"file": "argus_beta_ct446.csv", "x_col": "wav_nm", "y_col": "T", "x_scale": 1, "y_scale": 1},
             "rho": {"file": "argus_rho_ct699.csv", "x_col": "wav_nm", "y_col": "T", "x_scale": 1, "y_scale": 1},
@@ -91,7 +90,6 @@ class SystemThroughput:
             "sqm": {"file": "Cameras_SQM.CM500.dat", "x_col": "col1", "y_col": "col2", "x_scale": 1 / 10, "y_scale": 1},
         }
 
-        # If no filters specified, enable all. If filters specified, default to False
         if filters is None:
             self.active_filters = {name: True for name in filter_files}
         else:

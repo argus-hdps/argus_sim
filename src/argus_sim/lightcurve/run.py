@@ -76,7 +76,8 @@ class SurveyRun:
         self._n_frames = np.rint(SLOT_S / np.asarray(r["exptime_s"])).astype(np.int64)
         if np.any(np.abs(n_slots - self._n_slots) > 1e-9) or np.any(self._n_frames * r["exptime_s"] != SLOT_S):
             raise ValueError("A ratchet's exposures do not fill whole 60-s slots.")
-        # mjd_first is the first dark exposure's mid-time (coverage_exact.Schedule.exposures)
+        # mjd_first is the mid-time of the first dark 60-s base-cadence window (coverage_exact.Schedule.exposures),
+        # also for 1-s ratchets
         self._slot0 = np.asarray(r["mjd_first"], np.float64) - 0.5 * SLOT_S / DAY_S
         lay = self.store.load_npz("layout.npz")
         self.geometry = g.Geometry(**{k: lay[k] for k in ("tel_id", "subarray", "C", "et", "er", "tl", "ts")})
@@ -191,7 +192,10 @@ class SurveyRun:
         return rows[keep]
 
     def _prefilter(self, cols: dict, band, mjd_min, mjd_max) -> np.ndarray:
-        """Pair rows in the requested bands with at least one slot inside [mjd_min, mjd_max]."""
+        """Pair rows in the requested bands whose slot starts span [mjd_min, mjd_max] at least in part.
+
+        A superset: ``_window`` makes the exact cut.
+        """
         keep = np.ones(len(cols["ratchet"]), bool)
         if band is not None:
             want = [band] if isinstance(band, str) else list(band)
@@ -350,14 +354,14 @@ class SurveyRun:
         weather. ``status`` is one of:
 
         - ``observed``: at least one slot covered the position.
-        - ``weather``: the survey did not run that night (the weather cull removed it).
+        - ``weather``: the run has no ratchet that night (the weather cull removed it, or every ratchet was skipped).
         - ``moon``: the position was inside an OTA field in at least one ratchet, but every such ratchet had its
           tile inside the Moon mask (``min_moon_sep_deg`` from the Moon at mid-ratchet), so nothing was recorded.
         - ``not_in_footprint``: no ratchet that night put the position inside an OTA field.
 
         ``n_slots`` counts the night's visit rows and ``n_fast_slots`` those that are fast slots. A night whose
         missing coverage the Moon mask does not explain raises ``RuntimeError``; that would mean the store and the
-        run disagree.
+        run disagree. Camera downtime is not modelled here.
         """
         planned = self.planned_nights()
         vis = self.visits(ra, dec, position=position)

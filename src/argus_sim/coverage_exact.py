@@ -8,7 +8,7 @@ with e_t = norm(up x c) (along-ring) and e_r = c x e_t (radial).
 Tracking model: every subarray is rotated rigidly about the true celestial polar axis at the site latitude.  A
 rotation about the polar axis is a shift in hour angle, so a position at hour angle H is seen at array-frame hour
 angle H + theta(t).  The ratchet runs theta down from ``theta_start_deg`` at the sidereal rate (the Earth rotation
-angle's rate, so a tracked position holds exactly still in the array frame) for ``track_min``, about 3.51 deg, then
+angle's rate, so a tracked position holds exactly still in the array frame) for ``track_min``, about 3.76 deg for 15 min, then
 resets during ``reset_min`` with no exposure.  All eight subarrays are synchronized, so they share theta.
 
 Input RA/Dec are CIRS, as in the rest of ArgusSim, and hour angle is formed from the Earth rotation angle.
@@ -239,7 +239,7 @@ class Coverage:
     """Covering records: one row per (exposure, position, OTA), ordered by exposure, then position, then OTA row.
 
     ``ota`` indexes the layout's rows; ``tel_id``, ``subarray`` and ``band`` are looked up from it on access,
-    so a full-sky night (tens of millions of records) stays at 16 bytes per record.
+    so a full-sky night (tens of millions of records) stays at 10 bytes per record.
     """
 
     point: np.ndarray

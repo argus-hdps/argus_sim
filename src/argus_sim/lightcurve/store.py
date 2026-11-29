@@ -8,8 +8,8 @@ A run is written in time order (``epochs/ratchet_NNNNNNN.npz``), but a light cur
 2. Compact. One worker per sorted shard writes ``pairs/shard_NNNN.parquet`` with four columns per pair row
    (ratchet, tel_id, partial flag, 16-bit log-quantised sigma_bkg_e), and the tile depth maps from the full
    records. Airmass, throughput, field angle and n_covered are left out: a query recomputes them from the ratchet
-   rotations and OTA frames frozen into the store (``geometry``). The build recomputes them for every row and
-   stops if any differs from the run's value by more than ``TOLERANCE``.
+   rotations, OTA frames, transparencies and throughput table frozen into the store (``geometry``). The build
+   recomputes them for every row and stops if any differs from the run's value by more than ``TOLERANCE``.
 
 Finished shards are never rewritten, so an interrupted build resumes where it stopped. The store directory holds
 everything a user needs (``index.json``, ``ratchets.npz``, ``layout.npz``, ``tiles.npz``, ``pairs/``,
@@ -98,12 +98,12 @@ def quantise(x: np.ndarray, q: dict) -> np.ndarray:
 
 
 def dequantise(c: np.ndarray, q: dict) -> np.ndarray:
-    """Return the values of 16-bit codes."""
+    """Return exp(ln_min + c * ln_step) for 16-bit codes c."""
     return np.exp(q["ln_min"] + np.asarray(c, np.float64) * q["ln_step"])
 
 
 def log_quantisation(lo: float, hi: float) -> dict:
-    """Return log quantisation constants covering [lo, hi] in 65536 steps."""
+    """Return log quantisation constants covering [lo, hi] with 65536 codes."""
     a, b = np.log(lo), np.log(hi)
     pad = 1e-6 * max(b - a, 1e-3)
     step = (b - a + 2 * pad) / Q16_MAX
@@ -111,7 +111,10 @@ def log_quantisation(lo: float, hi: float) -> dict:
 
 
 def throughput_table(bands: list[str]) -> dict:
-    """Return the signal-throughput tables of the configured system, as the survey builds them."""
+    """Return the signal-throughput tables of the current configuration, as the survey builds them.
+
+    The tables include the relative-illumination curve when one is configured. The build checks them against the run.
+    """
     from .. import ABPhot, SystemThroughput, c
     from ..spectral_sky import build_band_params
 
@@ -424,12 +427,14 @@ def build_index(
     """Build, or finish building, the visit store of ``run_dir`` and return the store directory.
 
     ``index_dir`` is the store directory (default ``run_dir/lightcurve``). ``max_memory_gb`` bounds the rows sorted
-    in one pass (the process holds about this plus the worker pool). ``check_every``: every n-th ratchet's partial
-    masks are compared bit by bit with the recomputed geometry. ``tiles_per_shard`` bounds a shard's footer.
+    in one pass (the process holds about this plus the worker pool). ``check_every``: a sample of the partial masks
+    (every 7th partial row, at most 3000) of every n-th ratchet and the last is compared bit by bit with the
+    recomputed geometry. ``tiles_per_shard`` bounds a shard's footer.
     ``limit_ratchets`` indexes only the first n ratchet files (timing trials); ``tanseg_range`` = (lo, hi) only the
     tiles with lo <= tanseg_id <= hi. ``keep_sorted`` keeps the full-precision sorted rows in ``build/sorted``.
-    ``sorted_from`` names a format-1 store of the same run (full-precision rows sorted by tile, one row group per
-    tile), whose shards then replace the sort passes; they are read, never changed.
+    ``sorted_from`` names a directory whose ``pairs/`` holds full-precision rows of the same run sorted by tile, one
+    row group per tile (``build/sorted`` kept by ``keep_sorted``); its shards replace the sort passes and are read,
+    never changed.
     """
     t_start = time.time()
     run_dir = os.path.abspath(os.path.expanduser(run_dir))
@@ -663,7 +668,10 @@ def build_index(
             "bits_checked": int(cz["check_bits"]),
             "bits_differing": int(cz["check_bad"]),
         },
-        "slot_convention": "slot k starts at mjd_first - 30 s + k * 60 s (mjd_first is the first exposure's mid-time)",
+        "slot_convention": (
+            "slot k starts at mjd_first - 30 s + k * 60 s (mjd_first is the mid-time of the ratchet's first dark "
+            "60-s base-cadence window, also for 1-s ratchets; a fast slot's frames start at the slot start + j s)"
+        ),
         "build_seconds": round(time.time() - t_start, 1),
         "build_workers": workers,
         "build_max_memory_gb": max_memory_gb,
@@ -755,7 +763,7 @@ def _write_depth(path: str, summaries: list, bands: list[str], labels: list[str]
 
 
 def _write_nights(run_dir: str, path: str) -> None:
-    """Write the run's night_summary.csv, with the columns of night_record_stats.csv joined on night."""
+    """Write nights.parquet: the run's night_summary.csv with the columns of night_record_stats.csv joined on night."""
     import pandas as pd
 
     src = os.path.join(run_dir, "night_summary.csv")
@@ -793,7 +801,7 @@ def write_manifest(index_dir: str) -> dict:
 
 
 def moon_vectors(mjd_mid: np.ndarray) -> np.ndarray:
-    """Return the Moon's topocentric unit vector (north, east, up) at each mid-ratchet time, as the survey's mask."""
+    """Return the Moon's topocentric unit vector (north, east, up) at each mid-ratchet time, for the Moon-mask test."""
     import astropy.coordinates as crds
     import astropy.time as atime
     import astropy.units as u
@@ -841,8 +849,8 @@ def planned_nights(run_dir: str) -> np.ndarray:
         ex = schedule.exposures(a, b, site)
         return np.unique(np.floor(ex["time"].mjd + lon / 360.0 - 0.5).astype(np.int64))
 
-    # Every night between the first and last has dark time when |latitude| < 48 deg, so the schedule is only
-    # evaluated over the first and last two days.
+    # With sun_alt_max_deg >= -18, every night between the first and last has dark time when |latitude| < 48 deg,
+    # so the schedule is only evaluated over the first and last two days.
     edge = 2.0 * u.day
     if abs(lat) >= 48.0 or (t1 - t0) <= 2 * edge:
         return dark_nights(t0, t1)

@@ -12,7 +12,7 @@ def main() -> None:
 
 @click.command("defaults", short_help="Write ArgusSim config with default settings to CWD")
 def defaults() -> None:
-    """Write the default configuration to ``argussim.toml`` in the current working directory.
+    """Write the default configuration to ``<run_name>.toml`` (``argussim.toml``) in the current working directory.
 
     Examples
     --------

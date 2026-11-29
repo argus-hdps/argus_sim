@@ -22,20 +22,11 @@ __version__ = importlib.metadata.version("argus-sim")
 
 
 def get_logger(name: str) -> logging.Logger:
-    """Return the logger ``name``, with an INFO-level console handler added on first use.
-
-    Args:
-        name (str): The name of the logger.
-
-    Returns:
-        logging.Logger: The configured logger.
-
-    """
+    """Return the logger ``name``, with an INFO-level console handler added on first use."""
     logger = logging.getLogger(name)
     if not logger.handlers:
-        # Prevent logging from propagating to the root logger
         logger.propagate = False
-        logger.setLevel(("INFO"))
+        logger.setLevel("INFO")
         console = logging.StreamHandler()
         logger.addHandler(console)
         formatter = logging.Formatter("%(asctime)s — %(name)s — %(levelname)s — %(funcName)s:%(lineno)d — %(message)s")

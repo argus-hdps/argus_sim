@@ -18,14 +18,15 @@ Each of the eight subarrays is its own mount and platform, with its own errors (
 from ``mount_seed`` and held for the survey:
 
 * polar alignment: the mount turns about an axis tilted from the pole by up to ``polar_align_max_arcsec``
-  (uniform over that disk), which adds -omega (eps x r) to the drift of every position r it tracks;
+  (uniform over that disk), which adds +omega (eps x r) to the drift of every position r it tracks (the sign
+  convention of eps; its direction is drawn uniformly);
 * platform flexure: as the mount turns through a track, each telescope's pointing moves along RA by
   F u over the track, with u its east-west position on its own platform (-1 west edge to +1 east edge, from the
   layout's x_ft) and F the mount's edge amplitude, uniform within +/- ``flexure_edge_arcsec``.
 
 The ``optimal`` tracking rate is fitted per mount, to that mount's OTA centres with its own errors.
 
-Their covariances add.  :meth:`ImageMotion.sigmas` returns the major and minor axes (arcsec RMS) of the sum, which
+The covariances of the three terms add.  :meth:`ImageMotion.sigmas` returns the major and minor axes (arcsec RMS) of the sum, which
 the per-OTA sharpness tables are tabulated over (psf_assignment), averaged over the kernel's orientation on the
 sensor: the build errors of each unit point in random directions, so the orientation of the blur relative to the
 PSF's asymmetries is marginalised, while its size follows the sky position.  Each term is replaced by a Gaussian of
@@ -153,10 +154,11 @@ def residual_velocity(rate_ha, rate_dec, cosd, omega_deg_per_s) -> np.ndarray:
 
 
 def _polar_terms(alt_deg, az_deg, lat_deg, eps_xy):
-    """Image drift (arcsec/s per deg/s of mount rate) from a mount axis tilted by ``eps_xy`` (radians, per point).
+    """Return -(eps x r) on (HA, dec), arcsec/s per deg/s of mount rate, for an axis tilt ``eps_xy`` (rad, per point).
 
-    In the hour-angle frame (z the pole, x the meridian), a mount turning at omega about z + eps moves position r
-    by an extra omega (eps x r), so the image drifts by minus that, here projected on (HA, dec).
+    In the hour-angle frame (z the pole, x the meridian).  :func:`_mount_velocity` adds this to the mount-rate
+    term B, so the drift A - omega B gains +omega (eps x r): ``eps_xy`` is the tilt under that sign convention
+    (its direction is drawn uniformly, so the convention does not change the statistics).
     """
     ha, dec = _altaz_to_hadec(alt_deg, az_deg, lat_deg)
     h, d = np.radians(ha), np.radians(dec)

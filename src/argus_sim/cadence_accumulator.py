@@ -4,7 +4,7 @@ Maps post-culled ratchet numbers to window IDs at each configured
 cadence level (ratchet, hour, night, season).  Window IDs are contiguous
 integers starting from 0, assigned in chronological order.
 
-The CadenceAccumulator class ingests per-ratchet DataFrames and
+The CadenceAccumulator class ingests per-ratchet result dicts (Survey._proc_ratchet) and
 accumulates background-only inverse-variance depth into HealSparse
 recarray maps, one per cadence window.
 """
@@ -63,8 +63,8 @@ def build_window_registry(
     mjds : array-like of float
         MJD timestamp for each ratchet, same length as ratchet_nums.
     nights : array-like of int
-        Night index for each ratchet (from the sun-altitude grouping
-        in Survey.run), same length as ratchet_nums.
+        Night index for each ratchet (local noon to local noon,
+        Survey.run), same length as ratchet_nums.
     cadence_levels : list of str
         Cadence levels to compute, e.g. ["hour", "night", "season"].
 
@@ -95,8 +95,7 @@ def build_window_registry(
             raw_keys = np.floor(mjds / width).astype(np.int64)
 
         unique_keys, inverse = np.unique(raw_keys, return_inverse=True)
-        # inverse already maps each element to a contiguous 0..N-1 range
-        # because np.unique returns sorted unique values
+        # np.unique is sorted, so inverse is already 0..N-1 in time order
         registry[level] = {int(r): int(inverse[i]) for i, r in enumerate(ratchet_nums)}
 
     return registry
@@ -200,9 +199,8 @@ def limmag_from_map_zp(
 ) -> np.ndarray:
     """Convert a depth map to limiting magnitudes using stored zero-points.
 
-    Unlike ``limmag_from_map``, this function does not require an ABPhot
-    instance, only the scalar zero-point and QE values stored in the
-    cadence manifest.
+    As ``limmag_from_map``, but from the scalar zero point and QE stored
+    in the cadence manifest (no ABPhot).
 
     Parameters
     ----------
@@ -283,22 +281,7 @@ def _accumulate_into_map(
 
 
 class CadenceAccumulator:
-    """Accumulates background-only inverse-variance depth per cadence window.
-
-    Parameters
-    ----------
-    window_registry : dict[str, dict[int, int]]
-        From :func:`build_window_registry`.  Maps cadence level -> ratchet_num -> window_id.
-    cadence_levels : list of str
-        Cadence levels to accumulate (must be keys in *window_registry*).
-    nside_sparse : int
-        HEALPix NSIDE for the output HealSparse maps.
-    output_dir : str
-        Directory where .hsp files and cadence_manifest.json are written.
-    mjds : dict[int, float] | None
-        Optional mapping of ratchet_num -> MJD, used for manifest metadata.
-
-    """
+    """Accumulates background-only inverse-variance depth per cadence window."""
 
     def __init__(
         self,
@@ -344,11 +327,10 @@ class CadenceAccumulator:
         # {level: {window_id: {band: HealSparseMap}}}
         self._maps: Dict[str, Dict[int, Dict[str, hsp.HealSparseMap]]] = {level: {} for level in cadence_levels}
 
-        # Track which ratchets have been ingested or skipped per level,
-        # grouped by window_id, so finalize knows when a window is complete.
+        # Ratchets ingested or skipped, per level; a window flushes once all of its ratchets are in.
         self._ingested: Dict[str, Set[int]] = {level: set() for level in cadence_levels}
 
-        # Per-window MJD tracking for the manifest
+        # window -> ratchet MJDs (mjd_min/max in the manifest)
         self._window_mjds: Dict[str, Dict[int, List[float]]] = {level: defaultdict(list) for level in cadence_levels}
 
         # Invert registry: level -> window_id -> {ratchet_nums}
@@ -359,7 +341,6 @@ class CadenceAccumulator:
                 inverted[window_id].add(ratchet_num)
             self._ratchets_per_window[level] = dict(inverted)
 
-        # Tracking for already-flushed windows
         self._flushed: Dict[str, Set[int]] = {level: set() for level in cadence_levels}
         self._flushed_meta: Dict[str, List[Dict[str, Any]]] = {level: [] for level in cadence_levels}
 
@@ -506,8 +487,8 @@ class CadenceAccumulator:
     def skip(self, ratchet_num: int) -> None:
         """Mark a ratchet as processed without contributing data.
 
-        This is used for ratchets that returned None (e.g., bright time
-        or sun too high) so that finalize can correctly determine when
+        This is used for ratchets that returned None (bright time with
+        survey.skip_fast_cadence, or the Sun too high) so that finalize can correctly determine when
         all ratchets in a window have been processed.
         """
         for level in self._levels:

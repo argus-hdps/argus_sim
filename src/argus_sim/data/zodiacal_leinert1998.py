@@ -1,17 +1,19 @@
 """Zodiacal light surface brightness from Leinert et al. (1998), Table 17.
 
 Values in S10(V) units, tabulated as a function of helioecliptic longitude
-(solar elongation along the ecliptic) and absolute ecliptic latitude.
+lambda - lambda_sun (not solar elongation, which differs off the ecliptic) and
+absolute ecliptic latitude.
 Original source: Levasseur-Regourd & Dumont (1980, A&A 84, 277).
 
 ``ZODIACAL_S10`` holds the transcribed table with NaN where the published
-table has no entry.  ``ZODIACAL_S10_FILLED`` sets each blank to the last
-tabulated value in its row, which keeps brightness non-increasing in |beta|
-without adding values the table does not give.
+table has no entry.  ``ZODIACAL_S10_FILLED`` holds each blank at the last
+tabulated value in its row: an approximation the table does not give, which
+makes the beta = 90 (pole) value differ between rows.
 """
 
 import numpy as np
 
+# Helioecliptic longitude lambda - lambda_sun (deg), not solar elongation.
 ELONGATION_DEG = np.array([30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180])
 
 ABS_BETA_DEG = np.array([0, 5, 10, 15, 20, 25, 30, 45, 60, 75, 90])

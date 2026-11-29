@@ -13,8 +13,8 @@ pair with no tile corner inside the OTA is PARTIAL only if an OTA corner falls i
 two cannot intersect (the OTA is wider than a tile on both axes, so an OTA edge crossing a tile with no corner
 of either inside the other would need two parallel OTA edges inside one tile).
 
-Per-minipix sums, per band: full-system weight n x T^2 / sigma_bkg^2 (float32), exposure count (uint16).  They
-live on the device for the tiles reachable from the site, one night at a time.
+Per-minipix sums, per band: full-system weight n x T^2 x sharpness / B (float32), base-cadence exposure count
+(uint16) and fast-cadence count in units of FAST_UNIT (uint16).  They live on the device for the tiles reachable from the site, one night at a time.
 """
 
 from __future__ import annotations
@@ -233,14 +233,16 @@ def owned_mask(tanseg_id: np.ndarray, xp=np, chunk: int = 2000) -> object:
     return xp.concatenate(out)
 
 
-FAST_UNIT = 60  # fast-cadence exposures are counted in units of 60 (a fast ratchet has n_dark x 60 of them)
+# fast-cadence exposures are counted in units of FAST_UNIT = base_cadence_s / fast_cadence_s for the default
+# 60 s / 1 s; a fast ratchet has n_dark x 60 exposures
+FAST_UNIT = 60
 
 
 class MinipixAccumulator:
     """Per-minipix, per-band sums for the current night on the device; run totals in host memmaps.
 
-    ``ivar`` (float32) is the summed full-system weight, n x T^2 / sigma_bkg^2 with T the signal throughput
-    (optics x atmosphere at the exposure's airmass); ``nobs`` (uint16) counts base-cadence exposures.  Fast
+    ``ivar`` (float32) is the summed full-system weight n x T^2 x sharpness / B, with
+    T = eta(X) / band_qe x transparency x relative illumination; ``nobs`` (uint16) counts base-cadence exposures.  Fast
     (bright-time, 1-s) exposures are counted in ``fast_units`` of ``FAST_UNIT`` exposures: a fast ratchet is
     wholly fast and has n_dark x 60 exposures, so the unit is exact, keeps the night's count inside uint16
     (a winter night can exceed 65,535 one-second looks per minipix), and the array is only allocated once
@@ -281,7 +283,7 @@ class MinipixAccumulator:
     def add(self, p: RatchetPairs, weight: dict[int, object], n_epochs: int, fast: bool = False) -> None:
         """Add one ratchet.
 
-        ``weight[b]`` is band b's per-exposure weight T^2 / sigma_bkg^2: either one value per tile row (length
+        ``weight[b]`` is band b's per-exposure weight T^2 x sharpness / B: either one value per tile row (length
         n_tiles), or a tuple (full, partial) with one value per covering pair of band b, in the order of
         ``p.full_row[band == b]`` and ``p.part_row[band == b]`` (per-pair PSF).
         """
@@ -432,7 +434,7 @@ def minipix_limmag(
 ):
     """Full-system limiting magnitude per minipix from the sums.
 
-    snr / sqrt(sum n T^2/sigma^2) is the above-atmosphere flux (electron-equivalent) at the threshold; it is divided
+    snr / sqrt(sum n T^2 sharpness / B) is the above-atmosphere flux (electron-equivalent) at the threshold; it is divided
     by the exposure time per observation and the QE and converted against the AB zero point (as
     cadence_accumulator.limmag_from_map, with the throughput in the weights).
     """

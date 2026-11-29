@@ -2,8 +2,9 @@
 
 An assignment gives every OTA of a layout its own PSF table (a FITS file in DeliveredPSF's format) for the OTA's
 band.  The exact engine then evaluates each covering pair's sharpness on its own OTA's table: at the pair's sensor
-position (the nearest tabulated X_MM, Y_MM) when the table carries positions, else at its field angle (the nearest
-THETA, as the single-table path does).  Per OTA, sharpness is tabulated over the table's rows and the survey's seeing
+position when the table carries positions (linear in log sharpness on the Delaunay triangulation of the tabulated
+X_MM, Y_MM, and the nearest position outside their hull), else at its field angle (the nearest THETA, as the
+single-table path does).  Per OTA, sharpness is tabulated over the table's rows and the survey's seeing
 grid and averaged over the pixel phases, the same stamps survey.build_sharpness_tables makes for one table per band.
 
 The CSV has columns ``tel_id, band, psf_path``; a relative ``psf_path`` is relative to the CSV's directory.  Every
@@ -77,7 +78,7 @@ def assigned_tables(layout, assignment: dict[int, tuple[str, str]]) -> list[str]
 def make_psf_assignment(layout, psf_paths, seed: int = 0) -> list[tuple[int, str, str]]:
     """Assign tables to the layout's OTAs: per band, a random permutation of ``psf_paths`` over its OTAs.
 
-    The bands draw independent permutations, so a file's beta and rho rows go to different OTAs.  A band with more
+    The bands draw independent permutations, so a file's beta and rho rows usually go to different OTAs.  A band with more
     OTAs than files takes further permutations, so each file is used at most ceil(n_ota / n_files) times.
     Returns ``(tel_id, band, psf_path)`` rows in tel_id order.
     """
@@ -277,8 +278,8 @@ def build_ota_sharpness(cfg, layout, seeings, phases, nproc: int | None = None) 
     """Per-OTA sharpness tables for ``cfg.telescope.psf_assignment_path`` on ``layout``.
 
     Reuses the cache (``psf_sharpness_cache``, default ``<assignment>.sharpness.npz``) while the assignment, its
-    files, the PSF sampling, the seeing grid and (with ``image_motion``) the blur grid are unchanged; otherwise builds the tables on ``nproc`` processes
-    (one job per distinct file and band) and rewrites the cache.  Call it before CUDA is initialised: it forks.
+    files, the PSF sampling, the seeing grid and (with ``image_motion``) the blur grid are unchanged; otherwise
+    builds the tables on ``nproc`` processes (one job per distinct file and band) and rewrites the cache.  Call it before CUDA is initialised: it forks.
     """
     tel = cfg.telescope
     if tel.psf_model != "delivered":

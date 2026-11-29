@@ -47,11 +47,11 @@ LAYOUTS = {
         name="A170r_1200",
         filename="A170r_1200_telescopes.csv",
         # az_deg is the station bearing (0 = east, 90 = south); the sight line points to bearing az + 180,
-        # compass azimuth az + 270 (array_arrangement 551a968, after its tracking-axis fix).
+        # i.e. compass azimuth az + 270 (array_arrangement 551a968).
         az_offset_deg=270.0,
         fov_deg=(3.252897, 2.442494),
         description="canonical 1200-OTA layout, argus-hdps/array_arrangement 9206cc3",
-        # E/W mirror-antisymmetric alternation table at 5% balance, re-optimised for the corrected compass azimuth
+        # E/W mirror-antisymmetric alternation table at 5% balance, for compass azimuth = az_deg + 270
         band_table="A170r_1200_bands_alt5_2026-11-06.csv",
     ),
     "A170r_1200-strips": RingLayoutSpec(
@@ -269,8 +269,8 @@ def assign_filters(
     Parameters
     ----------
     cam_table : astropy.table.Table
-        Camera pointings table with ``alt_center``, ``az_center``, and
-        ``subarray_n`` columns.
+        Camera pointings table with ``alt_center`` and ``az_center``
+        columns.
     options : list[str]
         Filter names to cycle through across strips.
     cell_size : float

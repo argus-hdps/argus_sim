@@ -21,8 +21,9 @@ from .observatory import pickering_airmass
 def atmospheric_transmission(alt_deg: np.ndarray, atm_tp_am1: float) -> np.ndarray:
     """Band-mean transmission at the given altitudes, Beer-Lambert in airmass.
 
-    Uses the survey's own convention (``survey.py``): the band-averaged
-    transmission at airmass 1 raised to the Pickering airmass.
+    The band-mean transmission at airmass 1 raised to the Pickering airmass
+    (grey Beer-Lambert approximation; the survey uses
+    :func:`system_transmission`).
     """
     return np.asarray(atm_tp_am1, dtype=np.float64) ** pickering_airmass(np.asarray(alt_deg, dtype=np.float64))
 

@@ -109,7 +109,8 @@ def product_ratchet_len(product_dir: str | Path) -> float | None:
 
     Looks, in order, at ``provenance.json`` (``ratchet_len``), ``combined_manifest.json``
     (``config.ratchet_len_min``), and the first per-ratchet parquet's metadata (``n_epochs`` times
-    ``epoch_exptime_s``), which every Survey run with grid tables writes.
+    ``epoch_exptime_s``: the tracked time of that ratchet, without the reset, so a lower bound), which every
+    Survey run with grid tables writes.
     """
     product_dir = Path(product_dir)
     prov = product_dir / "provenance.json"

@@ -94,9 +94,9 @@ class Uptime:
     # is then lost for each ratchet independently with probability 1 - engineering_uptime_prob (exact engine).
     engineering_uptime_prob: float = 0.98
     camera_downtime: bool = False
-    slew_len: float = 0.75  # minutes
-    cam_fail_rate: float = 0.0
-    cam_dead_time: float = 0.01  # seconds
+    slew_len: float = 0.75  # minutes; not read by the simulation (the reset is survey.reset_min)
+    cam_fail_rate: float = 0.0  # not read by the simulation
+    cam_dead_time: float = 0.01  # seconds; not read by the simulation
 
 
 @dataclasses.dataclass
@@ -107,8 +107,8 @@ class TelescopeUnit:
     # Effective collecting area of one telescope.
     collecting_area_cm2: float = 394.08138246630364  # cm^2
 
-    # RMS spot radius in microns, used as a Gaussian sigma by GaussianPSF (psf_model = "gaussian").
-    # 3.2 µm is a field-averaged Gaussian width consistent with the delivered image quality.
+    # Per-axis Gaussian sigma (microns) used by GaussianPSF (psf_model = "gaussian"); 3.2 µm is a field-averaged
+    # width consistent with the delivered image quality.
     spot_size: float = 3.2  # microns
 
     focal_length: float = 770.0  # mm
@@ -122,8 +122,9 @@ class TelescopeUnit:
 
     fullwell: int = 21657  # electrons
 
-    readnoise_variability: float = 0.10  # fractional camera-to-camera readnoise variation
-    dark_current_variability: float = 0.10  # fractional camera-to-camera dark current variation
+    # fractional camera-to-camera variation; not read by the simulation (ForwardMC's priors fix their own spread)
+    readnoise_variability: float = 0.10
+    dark_current_variability: float = 0.10
 
     throughput_loss: float = 1.0  # multiplicative degradation factor (0-1)
     # Optional CSV (band, theta_deg, rel_illum) of the relative illumination (flat field) against field angle, 1 on
@@ -150,7 +151,7 @@ class TelescopeUnit:
     # Image motion within one exposure (image_motion; exact engine with psf_assignment_path): chromatic refraction
     # for the dcr_sed source, drift against refraction at tracking_rate ("optimal", "sidereal", or a multiple of
     # sidereal), and mount jitter of RMS jitter_rms_arcsec per axis ("both" axes or "ra" only).  The per-OTA sharpness
-    # tables then carry the blur's major and minor RMS as two more axes.  Off: no blur, as before.
+    # tables then carry the blur's major and minor RMS as two more axes.  Off: no blur.
     image_motion: bool = False
     tracking_rate: str = "optimal"
     jitter_rms_arcsec: float = 0.3
@@ -259,7 +260,7 @@ class Survey:
     # HEALPix depth for the MOC footprint and simulation grid.
     # Both bands converge to <0.03 mag at sim_depth=9 (NSIDE=512,
     # ~47 arcmin² pixels).
-    # Use sim_depth=5 for fast quick-look sims (~3s/night).
+    # Use sim_depth=5 for fast quick-look sims.
     sim_depth: int = 9
 
     # Stamp size for photometry calculations
