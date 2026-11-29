@@ -307,6 +307,7 @@ def layers(alt_m: float = MCDONALD_ALT_M, tops_km=LAYER_TOPS_KM, dz_km: float = 
     Returns a list of dicts with the O2 and H2O columns (cm^-2), their weighted mean pressure (atm) and temperature,
     the H2O volume mixing ratio, and the integral of n_O2^2 dz (cm^-5) for the collision-induced absorption.
     """
+    tops_km = tuple(t for t in tops_km if t > alt_m / 1e3 + dz_km)  # layers wholly below the site drop out
     bottoms = (alt_m / 1e3,) + tuple(tops_km[:-1])
     out = []
     for z0, z1 in zip(bottoms, tops_km):

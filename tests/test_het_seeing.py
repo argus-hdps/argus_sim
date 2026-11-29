@@ -118,4 +118,4 @@ def test_system_throughput_reads_the_atmosphere_file():
     m = SystemThroughput(filters={"beta": True}, atmosphere_file="mcdonald_adjusted_atm.txt")
     i = np.argmin(abs(p.wav.value - 450))
     assert m.filt_wav.atmosphere[i] > p.filt_wav.atmosphere[i]
-    assert SystemThroughput(filters={"beta": True}).atmosphere_file.endswith("pachon_modtran_atm_aerosols.txt")
+    assert SystemThroughput(filters={"beta": True}).atmosphere_file.endswith("mcdonald_physical_atm.txt")

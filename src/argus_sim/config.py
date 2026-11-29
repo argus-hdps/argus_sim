@@ -64,9 +64,10 @@ class Observatory:
     # Seasonal seeing on by default: the DIMM seasons of Barker et al. (2003, 2003SPIE.4837..225B), winter apart from
     # the rest (see observatory.site_seeing).
     seasonal_seeing: bool = True
-    # Zenith atmospheric transmission file in data/throughputs (or a path): the Cerro Pachon MODTRAN profile, or
-    # "mcdonald_adjusted_atm.txt", that profile adjusted to McDonald (argus_sim.atmosphere).
-    atmosphere_file: str = "pachon_modtran_atm_aerosols.txt"
+    # Zenith atmospheric transmission file in data/throughputs (or a path): the McDonald profile built from public
+    # inputs (argus_sim.atmosphere_physical), or "pachon_modtran_atm_aerosols.txt", the Cerro Pachon MODTRAN
+    # profile, or "mcdonald_adjusted_atm.txt", that profile perturbed to McDonald (argus_sim.atmosphere).
+    atmosphere_file: str = "mcdonald_physical_atm.txt"
     # Seeing model with seasonal_seeing: "barker" (observatory.site_seeing, one lognormal draw per ratchet) or "het"
     # (observatory.het_site_seeing: monthly HET DIMM medians, a per-night offset and a within-night
     # Ornstein-Uhlenbeck drift with correlation time seeing_tau_min).

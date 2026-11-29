@@ -107,7 +107,7 @@ class SystemThroughput:
             from . import c as run_config  # not astropy.constants (``c`` in this module)
 
             atmosphere_file = getattr(getattr(run_config, "observatory", None), "atmosphere_file", None)
-        atm_path = Path(atmosphere_file or "pachon_modtran_atm_aerosols.txt")
+        atm_path = Path(atmosphere_file or "mcdonald_physical_atm.txt")
         if not atm_path.is_absolute():
             atm_path = tp_dir / atm_path
         self.atmosphere_file = str(atm_path)
@@ -117,7 +117,13 @@ class SystemThroughput:
         modtran.sort("Wavelength(nm)")
 
         qe_interp = sint.CubicSpline(qe["col1"], qe["col2"])
-        modtran_interp = sint.CubicSpline(modtran["Wavelength(nm)"], modtran["Throughput(0-1)"])
+        # linear: a spline overshoots T = 1 next to the resolved molecular bands
+        atm_x = np.asarray(modtran["Wavelength(nm)"], float)
+        atm_y = np.asarray(modtran["Throughput(0-1)"], float)
+
+        def modtran_interp(x):
+            return np.interp(np.asarray(x, float), atm_x, atm_y)
+
 
         # 300-1000 nm grid; the frequency grid runs the other way
         wavs = np.linspace(300, 1000, 10000) * u.nm

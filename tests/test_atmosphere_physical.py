@@ -12,6 +12,7 @@ from argus_sim.atmosphere_physical import (
     OUTPUT_FILE,
     build_transmission,
     load_components,
+    layers,
     molecular_taus,
 )
 
@@ -80,3 +81,19 @@ def test_shipped_file_regenerates_from_components(comp):
     ship = _shipped()
     np.testing.assert_allclose(ship[:, 0], lam)
     np.testing.assert_allclose(ship[:, 1], T, rtol=1e-8, atol=1e-10)
+
+
+def test_layers_above_first_top():
+    """A site above the lowest layer top keeps only the layers above it, with the full column above the site."""
+    lay = layers(alt_m=2635.0)
+    assert lay[0]["z_km"][0] == pytest.approx(2.635)
+    assert all(L["z_km"][1] > L["z_km"][0] for L in lay)
+
+
+def test_default_atmosphere_is_physical_and_bounded():
+    """The default profile is the physical one, and linear resampling keeps it within [0, 1]."""
+    from argus_sim import SystemThroughput
+
+    tp = SystemThroughput(filters={"beta": True, "rho": True})
+    assert tp.atmosphere_file.endswith("mcdonald_physical_atm.txt")
+    assert 0.0 <= tp.filt_wav["atmosphere"].min() and tp.filt_wav["atmosphere"].max() <= 1.0
