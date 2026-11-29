@@ -112,10 +112,12 @@ def configure(args: argparse.Namespace, workdir: str) -> dict:
     c.output.output_dir = workdir
     c.output.cadence_levels = ["ratchet", "night"]
     c.output.save_grid_tables = True
-    seed = args.seed if args.seed is not None else int(np.random.SeedSequence().generate_state(1)[0] >> 1)
     shard = parse_shard(getattr(args, "shard", None))
     if shard is not None and s.coverage != "exact":
         raise ValueError("--shard needs the exact coverage engine")
+    if shard is not None and args.seed is None:
+        raise ValueError("--shard needs --seed: every shard of a run must draw from the same seed")
+    seed = args.seed if args.seed is not None else int(np.random.SeedSequence().generate_state(1)[0] >> 1)
     return {
         "start": t0.isoformat(),
         "end": t1.isoformat(),
@@ -167,34 +169,35 @@ def night_table(manifest: dict) -> list[dict]:
 def span_summary(workdir: str, manifest: dict, chunk: int = 2048) -> dict:
     """Depth and coverage of the whole span from the minipix totals (owned minipixes only)."""
     from .coverage_exact import get_backend
-    from .tanseg_coverage import MINIPIX_AREA_DEG2, owned_mask
+    from .tanseg_coverage import MINIPIX_AREA_DEG2, owned_mask, run_ivar_convention, signal_rate
 
     xp = get_backend("auto")
     d = os.path.join(workdir, "minipix")
     tid = np.load(os.path.join(d, "tanseg_id.npy"))
     ivar = np.load(os.path.join(d, "total_ivar.npy"), mmap_mode="r")
     nobs = np.load(os.path.join(d, "total_nobs.npy"), mmap_mode="r")
-    from .tanseg_coverage import FAST_UNIT
-
+    scaled, unit = run_ivar_convention(manifest)
     fast_path = os.path.join(d, "total_fast_units.npy")
     nfast = np.load(fast_path, mmap_mode="r") if os.path.exists(fast_path) else None
     zps = manifest["band_zeropoints"]
-    snr, t60, t1 = c.survey.detection_snr, c.survey.base_cadence_s, c.survey.fast_cadence_s
+    cad = manifest.get("cadence") or {}  # the run's own cadences; older manifests: this process's config
+    snr = manifest.get("detection_snr", c.survey.detection_snr)
+    t60 = cad.get("base_cadence_s", c.survey.base_cadence_s)
+    t1 = cad.get("fast_cadence_s", c.survey.fast_cadence_s)
     out = {}
     for b, band in enumerate(manifest["bands"]):
         mags, ns = [], []
         for s in range(0, len(tid), chunk):
             sl = slice(s, s + chunk)
             n60 = np.asarray(nobs[b, sl], np.float64)
-            n1 = np.asarray(nfast[b, sl], np.float64) * FAST_UNIT if nfast is not None else 0.0 * n60
+            n1 = np.asarray(nfast[b, sl], np.float64) * unit if nfast is not None else 0.0 * n60
             if not (n60.any() or (nfast is not None and n1.any())):
                 continue
             n = n60 + n1
             iv = np.asarray(ivar[b, sl], np.float64)
             own = owned_mask(tid[sl], xp)
             ok = (iv > 0) & (n > 0) & (own.get() if xp is not np else own)
-            exp_per = (n60 * t60 + n1 * t1)[ok] / n[ok]
-            rate = snr / np.sqrt(iv[ok]) / exp_per / zps[band]["band_qe"]
+            rate = signal_rate(iv[ok], n60[ok], n1[ok], snr, zps[band]["band_qe"], t60, t1, scaled=scaled)
             mags.append((-2.5 * np.log10(rate / zps[band]["zp_photons_per_sec"])).astype(np.float32))
             ns.append(n[ok].astype(np.float32))
         m, n = np.concatenate(mags), np.concatenate(ns)
@@ -216,12 +219,20 @@ def span_summary(workdir: str, manifest: dict, chunk: int = 2048) -> dict:
             tot, ntot = None, None
             for b, band in enumerate(manifest["bands"]):
                 n60 = np.asarray(nobs[b, sl], np.float64)
-                n1 = np.asarray(nfast[b, sl], np.float64) * FAST_UNIT if nfast is not None else 0.0 * n60
+                n1 = np.asarray(nfast[b, sl], np.float64) * unit if nfast is not None else 0.0 * n60
                 n = n60 + n1
                 iv = np.asarray(ivar[b, sl], np.float64)
                 ok = (iv > 0) & (n > 0)
-                exp_per = np.where(ok, n60 * t60 + n1 * t1, 1.0) / np.where(ok, n, 1.0)
-                rate = snr / np.sqrt(np.where(ok, iv, 1.0)) / exp_per / zps[band]["band_qe"]
+                rate = signal_rate(
+                    np.where(ok, iv, 1.0),
+                    np.where(ok, n60, 1.0),
+                    np.where(ok, n1, 0.0),
+                    snr,
+                    zps[band]["band_qe"],
+                    t60,
+                    t1,
+                    scaled=scaled,
+                )
                 m = -2.5 * np.log10(rate / zps[band]["zp_photons_per_sec"])
                 term = np.where(ok, 10.0 ** (0.8 * m), 0.0)
                 tot = term if tot is None else tot + term
@@ -281,10 +292,11 @@ def _night_record_stats(night: int, files: list[str], sample: np.ndarray) -> dic
     xi, eta = sh.minipix_offsets()
     labels, looks_ge2, looks_cov, south = [], 0, 0, []
     for f in files:
-        d = np.load(f)
-        tids, band, pf = d["tanseg_id"], d["band"], int(d["partial_from"])
-        pm = np.unpackbits(d["partial_mask"], axis=1)[:, : sh.N_MINIPIX].astype(bool)
-        t = atime.Time(float(d["mjd_first"]), format="mjd", scale="utc")
+        with np.load(f) as d:
+            tids, band, pf = d["tanseg_id"], d["band"], int(d["partial_from"])
+            pm = np.unpackbits(d["partial_mask"], axis=1)[:, : sh.N_MINIPIX].astype(bool)
+            mjd_first = float(d["mjd_first"])
+        t = atime.Time(mjd_first, format="mjd", scale="utc")
         M = erfa.c2i06a(t.tt.jd1, t.tt.jd2)
         ra_c, dec_c = sh.tile_center(tids)
         s = np.flatnonzero(dec_c < -20)
@@ -329,6 +341,9 @@ def _night_record_stats(night: int, files: list[str], sample: np.ndarray) -> dic
 
 def run(argv: list[str] | None = None) -> dict:
     """Parse, configure, run, summarise, and copy from local scratch if asked.  Returns the span summary."""
+    from .provenance import capture_start_state
+
+    capture_start_state()  # the commit this run starts from
     args = build_parser().parse_args(argv)
     outdir = os.path.abspath(args.outdir)
     if args.local_scratch:
@@ -347,7 +362,7 @@ def run(argv: list[str] | None = None) -> dict:
     from .survey import Survey
 
     t_start = time.time()
-    peak_gpu = None
+    pool_at_exit = None
     survey = Survey()
     shard = tuple(settings["shard"]) if "shard" in settings else None
     manifest = survey.run(seed=settings["seed"], shard=shard)
@@ -357,14 +372,14 @@ def run(argv: list[str] | None = None) -> dict:
     try:
         import cupy as cp
 
-        peak_gpu = cp.get_default_memory_pool().total_bytes()
+        pool_at_exit = cp.get_default_memory_pool().total_bytes()
     except Exception:
         pass
 
     summary: dict = {
         "settings": settings,
         "wall_s": wall,
-        "gpu_pool_peak_bytes": peak_gpu,
+        "gpu_pool_bytes_at_exit": pool_at_exit,
         "gpu_device_used_peak_bytes": manifest.get("gpu_device_used_peak_bytes"),
         "gpu_pool_fraction": manifest.get("gpu_pool_fraction"),
         "depth_convention": manifest.get("depth_convention"),
@@ -420,6 +435,28 @@ def build_merge_parser() -> argparse.ArgumentParser:
 
 
 _SHARD_FREE = ("shard", "outdir", "workdir", "nproc")
+# exact_manifest keys that legitimately differ between the shards of one run: their own nights and ratchets, the
+# device and its memory, the starting commit (recorded per shard), and descriptive text.  Every other key (bands,
+# zero points, seeing, PSF model and paths, relative illumination, camera downtime, atmosphere, priors, Moon mask,
+# cadences, image motion, ivar convention, ...) defines the physics and must agree.
+_MANIFEST_SHARD_FREE = (
+    "nights",
+    "ratchets",
+    "n_ratchets",
+    "backend",
+    "gpu_pool_fraction",
+    "gpu_device_used_peak_bytes",
+    "gpu_device_total_bytes",
+    "git_start",
+    "depth_convention",
+    "shards",
+)
+
+
+def manifest_differences(a: dict, b: dict) -> list[str]:
+    """Physics-defining keys (all but :data:`_MANIFEST_SHARD_FREE`) whose values differ between two manifests."""
+    keys = (set(a) | set(b)) - set(_MANIFEST_SHARD_FREE)
+    return sorted(k for k in keys if a.get(k) != b.get(k))
 
 
 def merge(argv: list[str] | None = None) -> dict:
@@ -428,6 +465,9 @@ def merge(argv: list[str] | None = None) -> dict:
     Epoch records are hard-linked (or moved); the minipix totals are summed in shard order (the float32 inverse
     variances differ from a single run's night-by-night sum only by rounding); the nights are concatenated.
     """
+    from .provenance import capture_start_state
+
+    capture_start_state()  # the commit the merge starts from
     args = build_merge_parser().parse_args(argv)
     if args.nproc is not None:
         c.nproc = args.nproc
@@ -450,9 +490,9 @@ def merge(argv: list[str] | None = None) -> dict:
         other = {kk: v for kk, v in ss["settings"].items() if kk not in _SHARD_FREE}
         if other != base:
             raise ValueError(f"shard {k} ({d}) was run with different settings: {other} vs {base}")
-        for key in ("bands", "band_zeropoints", "psf_sharpness_key", "image_motion", "psf_assignment_path"):
-            if man.get(key) != shards[0][3].get(key):
-                raise ValueError(f"shard {k} differs from shard 0 in {key}")
+        diff = manifest_differences(man, shards[0][3])
+        if diff:
+            raise ValueError(f"shard {k} ({d}) differs from shard 0 in {', '.join(diff)}")
     ranges = [man["ratchets"] for *_, man in shards]
     for (a0, a1), (b0, _) in zip(ranges, ranges[1:]):
         if b0 != a1 + 1:
@@ -508,8 +548,10 @@ def merge(argv: list[str] | None = None) -> dict:
     manifest["ratchets"] = None
     manifest["gpu_device_used_peak_bytes"] = max(int(man["gpu_device_used_peak_bytes"]) for *_, man in shards)
     manifest["shards"] = [
-        {"shard": list(k), "dir": os.path.abspath(d), "ratchets": man["ratchets"]} for k, d, _ss, man in shards
+        {"shard": list(k), "dir": os.path.abspath(d), "ratchets": man["ratchets"], "git_start": man.get("git_start")}
+        for k, d, _ss, man in shards
     ]
+    manifest["git_start"] = capture_start_state()  # the merge's own commit; each shard's is under "shards"
     with open(os.path.join(outdir, "exact_manifest.json"), "w") as f:
         json.dump(manifest, f, indent=1, default=float)
 
@@ -518,7 +560,9 @@ def merge(argv: list[str] | None = None) -> dict:
         "settings": settings,
         "wall_s": float(max(ss["wall_s"] for _k, _d, ss, _m in shards)),
         "shard_wall_s": [float(ss["wall_s"]) for _k, _d, ss, _m in shards],
-        "gpu_pool_peak_bytes": max((ss.get("gpu_pool_peak_bytes") or 0) for _k, _d, ss, _m in shards),
+        "gpu_pool_bytes_at_exit": max(
+            (ss.get("gpu_pool_bytes_at_exit", ss.get("gpu_pool_peak_bytes")) or 0) for _k, _d, ss, _m in shards
+        ),
         "gpu_device_used_peak_bytes": manifest["gpu_device_used_peak_bytes"],
         "gpu_pool_fraction": manifest.get("gpu_pool_fraction"),
         "depth_convention": manifest.get("depth_convention"),

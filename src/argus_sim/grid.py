@@ -206,7 +206,15 @@ class CradlePointing:
             ],
         )
 
-        return out.group_by("healpix").groups.aggregate(np.mean)
+        # RA and az wrap at 360, and HEALPix cells straddle RA 0: average them as unit vectors.
+        for k in ("ra", "az"):
+            rad = np.radians(np.asarray(out[k], np.float64))
+            out[f"_{k}_sin"], out[f"_{k}_cos"] = np.sin(rad), np.cos(rad)
+        agg = out.group_by("healpix").groups.aggregate(np.mean)
+        for k in ("ra", "az"):
+            agg[k] = np.degrees(np.arctan2(agg[f"_{k}_sin"], agg[f"_{k}_cos"])) % 360.0
+            agg.remove_columns([f"_{k}_sin", f"_{k}_cos"])
+        return agg
 
     def _hpx_table_from_filter_maps(self, time: atime.Time) -> tbl.Table:
         """Sample the ratchet-time CIRS grid directly against the alt/az filter maps.

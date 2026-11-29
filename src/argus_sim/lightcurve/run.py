@@ -59,7 +59,7 @@ class SurveyRun:
             )
         self.bands = [canonical_band(b) for b in self.meta["bands"]]
         self.zeropoints = {canonical_band(b): dict(v) for b, v in self.meta["zeropoints"].items()}
-        if "span" in self.meta:
+        if self.meta.get("span"):
             self.meta["span"] = {canonical_band(b): v for b, v in self.meta["span"].items()}
         self._depth_groups = {
             f"{canonical_band(k.split('/', 1)[0])}/{k.split('/', 1)[1]}": v
@@ -69,6 +69,7 @@ class SurveyRun:
         r = self.store.load_npz("ratchets.npz")
         self.ratchets = tbl.Table({k: r[k] for k in r if r[k].ndim == 1})
         self._rot, self._rot_mid, self._moon = r["rotation"], r["rotation_mid"], r["moon_altaz"]
+        self._ota_recorded = r.get("ota_recorded")  # absent from stores built before the flags
         self._ratchet_ids = np.asarray(r["ratchet"], np.int64)
         self._transparency = np.asarray(r["transparency"], np.float64)
         n_slots = np.asarray(r["n_epochs"]) * np.asarray(r["exptime_s"]) / SLOT_S
@@ -87,6 +88,7 @@ class SurveyRun:
         self._tp_table = self.meta["throughput_table"]
         self._shards: dict = {}
         self._depth = None
+        self._last_group = None  # (shard, row group, table): small consecutive tiles share a row group
 
     @classmethod
     def build_index(cls, run_dir: str, *, index_dir: str | None = None, workers: int | None = None, **kw) -> SurveyRun:
@@ -95,6 +97,21 @@ class SurveyRun:
         Keywords as ``argus_sim.lightcurve.store.build_index`` (``max_memory_gb``, ``check_every``, ...).
         """
         return cls(build_index(run_dir, index_dir=index_dir, workers=workers, **kw))
+
+    def close(self) -> None:
+        """Close the store files this object has opened."""
+        for pf in [*self._shards.values(), self._depth]:
+            if pf is not None:
+                pf.close(force=True)
+        self._shards, self._depth, self._last_group = {}, None, None
+
+    def __enter__(self) -> SurveyRun:
+        """Return self; the ``with`` block closes the store files on exit."""
+        return self
+
+    def __exit__(self, *exc) -> None:
+        """Close the store files."""
+        self.close()
 
     def __repr__(self) -> str:
         """Name the store and its size."""
@@ -138,8 +155,9 @@ class SurveyRun:
         """Return the tile depth map of one band and period (a label of ``run.periods``; "all" is the whole run).
 
         One row per tile with records: ``tanseg_id``, the tile centre ``ra`` and ``dec`` (deg), ``limmag`` (the
-        5-sigma depth of the period's stack, AB mag, median over the tile's owned minipixes that the period
-        covered; NaN when the period covered only the strip the tile shares with its neighbours),
+        nsigma depth of the period's stack, with nsigma ``meta["depth"]["nsigma"]`` (5 in stores that do not record
+        it), AB mag, median over the tile's owned minipixes that the period covered; NaN when the period covered
+        only the strip the tile shares with its neighbours),
         ``covered_fraction`` (of the owned minipixes), ``n_nights`` (nights with a record of the tile),
         and ``n_slots_60``, ``n_slots_1`` and ``n_frames`` summed over the tile's (tile, OTA) pairs, so a slot
         seen by two OTAs counts twice. Periods are half-years (January-June, July-December) by the date of the
@@ -162,7 +180,10 @@ class SurveyRun:
     def _shard(self, shard: int):
         if shard not in self._shards:
             if len(self._shards) >= MAX_OPEN_SHARDS:
-                self._shards.pop(next(iter(self._shards)))
+                old = next(iter(self._shards))
+                self._shards.pop(old).close(force=True)
+                if self._last_group is not None and self._last_group[0] == old:
+                    self._last_group = None
             self._shards[shard] = self.store.parquet(f"pairs/shard_{shard:04d}.parquet")
         return self._shards[shard]
 
@@ -171,7 +192,10 @@ class SurveyRun:
         i = int(np.searchsorted(tids, tanseg_id))
         if i == len(tids) or tids[i] != tanseg_id:
             return None
-        t = self._shard(int(self._tiles["shard"][i])).read_row_group(int(self._tiles["row_group"][i]))
+        key = (int(self._tiles["shard"][i]), int(self._tiles["row_group"][i]))
+        if self._last_group is None or self._last_group[:2] != key:
+            self._last_group = (*key, self._shard(key[0]).read_row_group(key[1]))
+        t = self._last_group[2]
         a = int(self._tiles["offset"][i])
         t = t.slice(a, int(self._tiles["n_rows"][i]))
         cols = {k: t.column(k).to_numpy() for k in ("ratchet", "tel_id", "partial")}
@@ -357,11 +381,16 @@ class SurveyRun:
         - ``weather``: the run has no ratchet that night (the weather cull removed it, or every ratchet was skipped).
         - ``moon``: the position was inside an OTA field in at least one ratchet, but every such ratchet had its
           tile inside the Moon mask (``min_moon_sep_deg`` from the Moon at mid-ratchet), so nothing was recorded.
+        - ``camera_down``: in at least one ratchet outside the Moon mask the position was inside an OTA field, and
+          every OTA it was in recorded nothing in that ratchet (camera downtime).
+        - ``unrecorded``: the position has no record and the store cannot say why: it was built from part of the run
+          (``complete_run`` false and the position outside the indexed tiles or ratchets), or it predates the
+          per-ratchet OTA flags (``ratchets.npz`` ``ota_recorded``) and the run may have had camera downtime.
         - ``not_in_footprint``: no ratchet that night put the position inside an OTA field.
 
-        ``n_slots`` counts the night's visit rows and ``n_fast_slots`` those that are fast slots. A night whose
-        missing coverage the Moon mask does not explain raises ``RuntimeError``; that would mean the store and the
-        run disagree. Camera downtime is not modelled here.
+        ``n_slots`` counts the night's visit rows and ``n_fast_slots`` those that are fast slots. A night where the
+        position was inside the field of an OTA that recorded pairs in a ratchet outside the Moon mask, but has no
+        record, raises ``RuntimeError``; that would mean the store and the run disagree.
         """
         planned = self.planned_nights()
         vis = self.visits(ra, dec, position=position)
@@ -373,26 +402,35 @@ class SurveyRun:
         n_slots = np.bincount(pos, minlength=len(planned))
         n_fast = np.bincount(pos[fast], minlength=len(planned))
         rn = np.asarray(self.ratchets["night"], np.int64)
-        status = np.where(np.isin(planned, rn), "not_in_footprint", "weather").astype("<U16")
-        status[n_slots > 0] = "observed"
-        todo = np.isin(rn, planned[status == "not_in_footprint"])
-        if todo.any():
-            rpos = np.flatnonzero(todo)
-            point, tile_centre = self._position_vectors(ra, dec, position)
-            in_field = self._in_any_field(rpos, point)
-            hit = rpos[in_field]
-            if len(hit):
-                masked = self._moon_masked(hit, tile_centre)
-                bad = np.unique(rn[hit[~masked]])
-                if len(bad):
-                    raise RuntimeError(
-                        f"On nights {bad[:10].tolist()} the position was in an OTA field outside the Moon mask but "
-                        "has no record. The store does not match the run."
-                    )
-                status[np.isin(planned, np.unique(rn[hit]))] = "moon"
+        point, tile_centre, tid = self._position_vectors(ra, dec, position)
+        complete = self._complete_for(tid)
+        todo = np.flatnonzero(np.isin(rn, planned) & ~np.isin(rn, planned[n_slots > 0])) if complete else []
+        rpos = np.asarray(todo, np.int64)
+        in_rec, in_unrec = self._fields_containing(rpos, point)
+        masked = self._moon_masked(rpos, tile_centre) if len(rpos) else np.zeros(0, bool)
+        status = night_status(
+            planned,
+            rn,
+            n_slots,
+            rpos,
+            in_rec,
+            in_unrec,
+            masked,
+            complete=complete,
+            flags_known=self._ota_recorded is not None,
+            downtime_off="camera_downtime" in self.meta and self.meta["camera_downtime"] is None,
+        )
         out = tbl.Table({"night": planned, "status": status, "n_slots": n_slots, "n_fast_slots": n_fast})
-        out.meta.update(ra=float(ra), dec=float(dec), position=position, plan="index.json plan")
+        out.meta.update(ra=float(ra), dec=float(dec), position=position, plan="index.json plan", complete=complete)
         return out
+
+    def _complete_for(self, tanseg_id: int) -> bool:
+        """Whether the store holds every record of the tile: a complete run, or a tanseg_range that includes it."""
+        m = self.meta
+        if m.get("complete_run", True):
+            return True
+        rng = m.get("tanseg_range")
+        return m.get("limit_ratchets") is None and rng is not None and rng[0] <= tanseg_id <= rng[1]
 
     def planned_nights(self) -> np.ndarray:
         """Return the night labels of the survey plan, including nights the weather cull removed."""
@@ -413,16 +451,27 @@ class SurveyRun:
             xi, eta = sh.minipix_offsets()
             point = T[0] + xi[int(mp[0])] * E[0] + eta[int(mp[0])] * N[0]
             point = point / np.linalg.norm(point)
-        return point, T[0]
+        return point, T[0], int(tid[0])
 
-    def _in_any_field(self, rpos: np.ndarray, point: np.ndarray, chunk: int = 2000) -> np.ndarray:
-        """Whether the point is inside any OTA field in each ratchet (positions into ``self.ratchets``)."""
-        out = np.zeros(len(rpos), bool)
-        ota = np.arange(len(self.geometry.tel_id))[None, :]
+    def _fields_containing(self, rpos: np.ndarray, point: np.ndarray, chunk: int = 2000):
+        """Whether the point is inside the field of an OTA that recorded pairs, and of one that recorded none.
+
+        Both per ratchet (positions into ``self.ratchets``). Without the store's ``ota_recorded`` flags every OTA
+        counts as recording.
+        """
+        n_ota = len(self.geometry.tel_id)
+        rec, unrec = np.zeros(len(rpos), bool), np.zeros(len(rpos), bool)
+        ota = np.arange(n_ota)[None, :]
         for s0 in range(0, len(rpos), chunk):
-            P = self._rot[rpos[s0 : s0 + chunk]] @ point
-            out[s0 : s0 + chunk] = self.geometry.inside(P[:, None, :], ota).any(1)
-        return out
+            r = rpos[s0 : s0 + chunk]
+            inside = self.geometry.inside((self._rot[r] @ point)[:, None, :], ota)
+            if self._ota_recorded is None:
+                up = np.ones_like(inside)
+            else:
+                up = np.unpackbits(self._ota_recorded[r], axis=1, count=n_ota).astype(bool)
+            rec[s0 : s0 + chunk] = (inside & up).any(1)
+            unrec[s0 : s0 + chunk] = (inside & ~up).any(1)
+        return rec, unrec
 
     def _moon_masked(self, rpos: np.ndarray, tile_centre: np.ndarray) -> np.ndarray:
         """Whether the survey's Moon mask removed the tile in each ratchet.
@@ -477,3 +526,48 @@ class SurveyRun:
         out = self._table(parts, ("tanseg_id", "mjd", "tel_id"))
         out.meta.update(ra=float(ra), dec=float(dec), radius_deg=float(radius_deg), bands=self.bands, position=position)
         return out
+
+
+def night_status(
+    planned: np.ndarray,
+    ratchet_night: np.ndarray,
+    n_slots: np.ndarray,
+    rpos: np.ndarray,
+    in_recorded: np.ndarray,
+    in_unrecorded: np.ndarray,
+    masked: np.ndarray,
+    *,
+    complete: bool,
+    flags_known: bool,
+    downtime_off: bool,
+) -> np.ndarray:
+    """Return the ``night_log`` status of each planned night.
+
+    ``rpos`` are the ratchets checked (those on planned nights with no slot at the position). Per checked ratchet,
+    ``in_recorded``/``in_unrecorded`` say whether the position was inside an OTA that recorded pairs / recorded
+    none, and ``masked`` whether the Moon mask removed the tile. ``flags_known`` is false for stores without the
+    per-ratchet OTA flags; ``downtime_off`` is true when the run states it had no camera downtime.
+    """
+    status = np.where(np.isin(planned, ratchet_night), "not_in_footprint", "weather").astype("<U16")
+    status[n_slots > 0] = "observed"
+    if not complete:
+        status[n_slots == 0] = "unrecorded"
+        return status
+    nights = ratchet_night[rpos]
+    hit = in_recorded | in_unrecorded
+    lost = hit & ~masked
+    if flags_known or downtime_off:
+        bad = lost & in_recorded
+        if bad.any():
+            raise RuntimeError(
+                f"On nights {np.unique(nights[bad])[:10].tolist()} the position was in the field of an OTA that "
+                "recorded pairs, outside the Moon mask, but has no record. The store does not match the run."
+            )
+        down = lost
+        unknown = np.zeros_like(lost)
+    else:
+        down = np.zeros_like(lost)
+        unknown = lost
+    for label, sel in (("moon", hit & masked), ("unrecorded", unknown), ("camera_down", down)):
+        status[np.isin(planned, nights[sel])] = label
+    return status

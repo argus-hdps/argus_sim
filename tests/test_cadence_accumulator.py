@@ -383,8 +383,8 @@ def _simple_accumulator(
 
 class TestCadenceAccumulator:
     def test_depth_dtype_fields(self):
-        """DEPTH_DTYPE has the three required fields."""
-        assert DEPTH_DTYPE.names == ("inv_bkg_noise_sq_sum", "n_obs", "exptime_s")
+        """DEPTH_DTYPE has the legacy three fields plus the exposure-time-weighted sum."""
+        assert DEPTH_DTYPE.names == ("inv_bkg_noise_sq_sum", "n_obs", "exptime_s", "inv_var_t2_sum")
 
     def test_single_ingest_produces_correct_depth(self):
         """A single ratchet ingest stores 1/bkg_noise^2 at each pixel."""
@@ -522,7 +522,8 @@ class TestCadenceAccumulator:
             prov = manifest["provenance"]
             assert "timestamp_utc" in prov
             assert "zeropoint_assumptions" in prov
-            assert "airmass" in prov["zeropoint_assumptions"].lower()
+            assert "extinction" in prov["zeropoint_assumptions"].lower()
+            assert "no atmospheric extinction applied" not in prov["zeropoint_assumptions"]
 
             manifest_path = os.path.join(tmpdir, "cadence_manifest.json")
             with open(manifest_path) as f:
@@ -909,6 +910,47 @@ class TestCadenceAccumulator:
                     )
                     np.testing.assert_array_equal(v_with["n_obs"], v_without["n_obs"])
                     np.testing.assert_allclose(v_with["exptime_s"], v_without["exptime_s"])
+
+
+class TestMixedCadence:
+    def test_60s_and_1s_ratchets_give_the_hand_computed_limit(self):
+        """One 60 s ratchet (15 exposures) and one 1 s ratchet (900) on one pixel: summed SNR^2 = snr^2."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            acc, _, _ = _simple_accumulator(n_ratchets=2, output_dir=tmpdir)
+            hpx = np.array([100])
+            b60, b1, shot = 20.0, 3.0, 1.0  # total per-exposure noise and source shot noise (e-)
+            acc.ingest(0, _make_ratchet_df(hpx, [b60], [shot], exptime=60.0), n_epochs=15)
+            acc.ingest(1, _make_ratchet_df(hpx, [b1], [shot], exptime=1.0), n_epochs=900)
+            hsmap = _read_map(acc, "night", 0, "beta")
+            v = hsmap.get_values_pix(hpx)
+            w60, w1 = 1 / (b60**2 - shot**2), 1 / (b1**2 - shot**2)
+            np.testing.assert_allclose(v["inv_var_t2_sum"], 15 * 3600 * w60 + 900 * w1)
+            snr, qe = 5.0, 0.8
+            _, rate = _extract_signal_rate(hsmap, snr, qe)
+            np.testing.assert_allclose(rate, snr / np.sqrt(15 * 60**2 * w60 + 900 * 1**2 * w1) / qe)
+            legacy = snr / np.sqrt(15 * w60 + 900 * w1) / ((15 * 60 + 900) / 915) / qe
+            assert abs(2.5 * np.log10(legacy / rate[0])) > 0.1  # the old mean-exposure reading was biased
+
+    def test_maps_without_the_field_read_the_old_way(self):
+        """A map from before inv_var_t2_sum (legacy dtype) gives the old mean-exposure-time limit."""
+        old = np.dtype([("inv_bkg_noise_sq_sum", np.float64), ("n_obs", np.int32), ("exptime_s", np.float64)])
+        hsmap = hsp.HealSparseMap.make_empty(32, 128, dtype=old, primary="inv_bkg_noise_sq_sum")
+        vals = np.zeros(1, dtype=old)
+        vals["inv_bkg_noise_sq_sum"], vals["n_obs"], vals["exptime_s"] = 1e-2, 10, 600.0
+        hsmap.update_values_pix(np.array([7]), vals)
+        _, rate = _extract_signal_rate(hsmap, 5.0, 0.8)
+        np.testing.assert_allclose(rate, 5.0 / np.sqrt(1e-2) / 60.0 / 0.8)
+
+    def test_finalize_records_the_ratchet_length(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ratchet_nums, mjds, nights = _make_single_night(1)
+            reg = build_window_registry(ratchet_nums, mjds, nights, ["night"])
+            acc = CadenceAccumulator(reg, ["night"], 64, tmpdir, ratchet_len_min=16.0)
+            acc.skip(0)
+            acc.finalize()
+            from argus_sim.provenance import product_ratchet_len
+
+            assert product_ratchet_len(tmpdir) == 16.0
 
 
 # --- Helpers for limmag_from_map tests ---

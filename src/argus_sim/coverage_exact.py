@@ -8,8 +8,9 @@ with e_t = norm(up x c) (along-ring) and e_r = c x e_t (radial).
 Tracking model: every subarray is rotated rigidly about the true celestial polar axis at the site latitude.  A
 rotation about the polar axis is a shift in hour angle, so a position at hour angle H is seen at array-frame hour
 angle H + theta(t).  The ratchet runs theta down from ``theta_start_deg`` at the sidereal rate (the Earth rotation
-angle's rate, so a tracked position holds exactly still in the array frame) for ``track_min``, about 3.76 deg for 15 min, then
-resets during ``reset_min`` with no exposure.  All eight subarrays are synchronized, so they share theta.
+angle's rate, so a tracked position holds exactly still in the array frame) for ``track_min``, about 3.76 deg for
+15 min, then resets during ``reset_min`` with no exposure.  All eight subarrays are synchronized, so they share
+theta.
 
 Input RA/Dec are CIRS, as in the rest of ArgusSim, and hour angle is formed from the Earth rotation angle.
 With ``apparent=True`` they are taken as ICRS and moved to CIRS (precession, nutation, aberration) at each
@@ -110,13 +111,17 @@ class Layout:
     name: str = ""
 
     @classmethod
-    def from_config(cls, layout: str | None = None, options: list[str] | None = None) -> "Layout":
-        """Build from a registered ring layout and filter cycle, assigning bands as CradlePointing does."""
+    def from_config(cls, layout: str | None = None, options: list[str] | None = None, config=None) -> "Layout":
+        """Build from a registered ring layout and filter cycle, assigning bands as CradlePointing does.
+
+        Unset arguments come from ``config`` (default: the global configuration).
+        """
         from .ring_layout import assign_filters, assign_filters_from_table, load_ring_layout, table_applies
 
-        name = layout if layout is not None else c.packing_strategy.layout_file
+        cfg = config if config is not None else c
+        name = layout if layout is not None else cfg.packing_strategy.layout_file
         tab = load_ring_layout(name)
-        options = list(options if options is not None else c.filter_strategy.options)
+        options = list(options if options is not None else cfg.filter_strategy.options)
         cam = tab.copy()
         cam["alt_center"] = 90.0 - np.asarray(tab["zenith_dist"])
         cam["az_center"] = np.asarray(tab["az"])
@@ -124,12 +129,12 @@ class Layout:
             cam = assign_filters_from_table(cam, options, tab.meta["band_table"])
         else:
             cell = (
-                c.filter_strategy.cell_size
-                if c.filter_strategy.cell_size is not None
-                else c.telescope.short_axis_extent
+                cfg.filter_strategy.cell_size
+                if cfg.filter_strategy.cell_size is not None
+                else cfg.telescope.short_axis_extent
             )
             cam = assign_filters(cam, options, cell)
-        fov = tab.meta.get("fov_deg") or (c.telescope.long_axis_extent, c.telescope.short_axis_extent)
+        fov = tab.meta.get("fov_deg") or (cfg.telescope.long_axis_extent, cfg.telescope.short_axis_extent)
         return cls(
             tel_id=np.asarray(tab["tel_id"]),
             subarray=np.asarray(tab["subarray_n"]),

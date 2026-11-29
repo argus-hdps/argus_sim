@@ -223,20 +223,23 @@ def inject(
 
 
 BIN_BY = ("night", "ratchet")
+BIN_SPLIT = ("source", "tanseg_id")  # columns whose values are never binned together
 
 
 def bin_lightcurve(lc, by="night", *, nsigma: float = 5.0, floor: float = 0.0) -> tbl.Table:
     """Bin an ``inject`` light curve per band, as inverse-variance means of ``flux_obs_ujy``.
 
     ``by`` is ``"night"``, ``"ratchet"`` or a bin width in days (bins of ``floor((mjd - mjd.min()) / by)``). Every
-    measurement in a bin is used, detected or not, and bands are never mixed. The binned error is that of the
+    measurement in a bin is used, detected or not, and bands are never mixed, nor are the positions (``source``)
+    and tiles (``tanseg_id``) of a ``visits_many`` or ``visits_cone`` light curve. The binned error is that of the
     inverse-variance mean. The per-measurement errors already include each measurement's floor, and averaging
     reduces that floor as if it were random noise; real systematics may not average down. ``floor`` (mag, default
     0) adds a systematic to each binned flux in quadrature for users who want a floor per bin.
 
     Columns: ``mjd`` (mean of the bin's measurements), ``band``, ``n``, ``flux_ujy``, ``flux_err_ujy``, ``mag``
     (NaN when the flux is not positive), ``mag_err``, ``snr``, ``detected`` (snr >= nsigma), ``limit_mag`` (the
-    magnitude of nsigma times the binned error), and ``night`` or ``ratchet`` for those bins.
+    magnitude of nsigma times the binned error), ``night`` or ``ratchet`` for those bins, and ``source`` and
+    ``tanseg_id`` when the light curve has them. Rows are sorted by source, tanseg_id, mjd and band.
     """
     mjd = _f(lc, "mjd")
     if isinstance(by, str):
@@ -250,7 +253,9 @@ def bin_lightcurve(lc, by="night", *, nsigma: float = 5.0, floor: float = 0.0) -
         key = np.floor((mjd - mjd.min()) / width).astype(np.int64) if len(mjd) else np.zeros(0, np.int64)
     band = np.asarray(lc["band"]).astype(str)
     names, band_idx = np.unique(band, return_inverse=True)
-    groups, inv = np.unique(np.stack([band_idx, key]), axis=1, return_inverse=True)
+    split = [c for c in BIN_SPLIT if c in lc.colnames]
+    extra = [np.asarray(lc[c], dtype=np.int64) for c in split]
+    groups, inv = np.unique(np.stack([band_idx.ravel(), key, *extra]), axis=1, return_inverse=True)
     inv = inv.ravel()
     ng = groups.shape[1]
     w = 1.0 / _f(lc, "flux_err_ujy") ** 2
@@ -278,6 +283,8 @@ def bin_lightcurve(lc, by="night", *, nsigma: float = 5.0, floor: float = 0.0) -
     )
     if isinstance(by, str):
         out[by] = groups[1]
-    out = out[np.lexsort((out["band"], out["mjd"]))]
+    for i, c in enumerate(split):
+        out[c] = groups[2 + i]
+    out = out[np.lexsort((out["band"], out["mjd"], *[out[c] for c in reversed(split)]))]
     out.meta.update(by=by, nsigma=float(nsigma), floor=float(floor))
     return out

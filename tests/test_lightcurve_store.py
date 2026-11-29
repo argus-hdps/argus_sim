@@ -147,9 +147,10 @@ def test_depth_maps_cover_every_period_and_add_up(run):
 @needs_run
 def test_tile_depth_agrees_with_the_minipix_totals(run):
     """A tile's 5-year depth is within 0.1 mag of the median over its owned minipixes (fully covered tiles)."""
-    from argus_sim.tanseg_coverage import FAST_UNIT, owned_mask
+    from argus_sim.tanseg_coverage import owned_mask, run_ivar_convention, signal_rate
 
     man = json.load(open(os.path.join(RUN, "exact_manifest.json")))
+    scaled, unit = run_ivar_convention(man)
     zp = man["band_zeropoints"]
     tid = np.load(os.path.join(RUN, "minipix", "tanseg_id.npy"))
     ivar = np.load(os.path.join(RUN, "minipix", "total_ivar.npy"), mmap_mode="r")
@@ -166,9 +167,11 @@ def test_tile_depth_agrees_with_the_minipix_totals(run):
             own = np.asarray(owned_mask(tid[r : r + 1]))[0]
             iv = np.asarray(ivar[b, r], float)[own]
             n60 = np.asarray(nobs[b, r], float)[own]
-            n1 = np.asarray(fast[b, r], float)[own] * FAST_UNIT if fast is not None else 0 * n60
+            n1 = np.asarray(fast[b, r], float)[own] * unit if fast is not None else 0 * n60
             ok = iv > 0
-            rate = 5 / np.sqrt(iv[ok]) / ((n60[ok] * 60 + n1[ok]) / (n60[ok] + n1[ok])) / zp[band]["band_qe"]
+            # the ivar convention (version 2: fast weights carry (1/60)^2) decides how the sums become a depth
+            nsig = man.get("detection_snr", 5.0)
+            rate = signal_rate(iv[ok], n60[ok], n1[ok], nsig, zp[band]["band_qe"], 60.0, 1.0, scaled=scaled)
             ref = np.median(-2.5 * np.log10(rate / zp[band]["zp_photons_per_sec"]))
             assert abs(float(full["limmag"][i]) - ref) < 0.1
 
@@ -226,3 +229,76 @@ def test_a_store_naming_beta_g_reads_as_beta(store, run, tmp_path):
     assert legacy.zeropoints == run.zeropoints
     assert legacy.meta["span"] == run.meta["span"]
     assert legacy._depth_groups == run._depth_groups
+
+
+# --- metadata, handles and reads ------------------------------------------------------------------------------------
+
+
+@needs_run
+def test_index_names_the_run_and_carries_its_blocks(store):
+    idx = json.load(open(os.path.join(store, "index.json")))
+    man = json.load(open(os.path.join(RUN, "exact_manifest.json")))
+    prov = json.load(open(os.path.join(RUN, "provenance.json")))
+    assert idx["source_run"] == os.path.basename(os.path.abspath(RUN)) and os.sep not in idx["source_run"]
+    assert idx["source_run_git_hash"] == prov.get("git_hash")
+    assert idx["argus_sim_commit"] == idx["argus_sim"]["git_hash"]
+    for key in ("seeing", "camera_downtime"):
+        assert (key in idx) == (key in man) and idx.get(key) == man.get(key)
+    assert idx["depth"]["nsigma"] == man.get("detection_snr", 5.0)
+    assert "run_identity" in idx
+
+
+@needs_run
+def test_partial_row_count_and_ota_flags_match_the_pairs(store):
+    import pyarrow.parquet as pq
+
+    idx = json.load(open(os.path.join(store, "index.json")))
+    pairs = [pq.read_table(os.path.join(store, "pairs", f)) for f in sorted(os.listdir(os.path.join(store, "pairs")))]
+    assert idx["n_partial_rows"] == sum(int(np.sum(t.column("partial").to_numpy())) for t in pairs)
+    r = np.load(os.path.join(store, "ratchets.npz"))
+    lay = np.load(os.path.join(store, "layout.npz"))
+    flags = np.unpackbits(r["ota_recorded"], axis=1, count=len(lay["tel_id"])).astype(bool)
+    row_of = {int(t): i for i, t in enumerate(lay["tel_id"])}
+    seen = np.zeros_like(flags)
+    for t in pairs:
+        rp = np.searchsorted(r["ratchet"], t.column("ratchet").to_numpy())
+        rows = [row_of[int(x)] for x in t.column("tel_id").to_numpy()]
+        seen[rp, rows] = True
+    np.testing.assert_array_equal(flags, seen)
+
+
+@needs_run
+def test_a_store_without_a_span_opens(store, tmp_path):
+    copy = str(tmp_path / "store")
+    shutil.copytree(store, copy)
+    idx = json.load(open(os.path.join(copy, "index.json")))
+    idx["span"] = None
+    with open(os.path.join(copy, "index.json"), "w") as f:
+        json.dump(idx, f)
+    with SurveyRun(copy) as r:
+        assert r.meta["span"] is None
+
+
+@needs_run
+def test_tiles_sharing_a_row_group_are_read_once(store):
+    t = np.load(os.path.join(store, "tiles.npz"))
+    key = t["shard"].astype(np.int64) * 2**32 + t["row_group"]
+    _, first, cnt = np.unique(key, return_index=True, return_counts=True)
+    if not np.any(cnt > 1):
+        pytest.skip("every row group of this store holds one tile")
+    i = int(first[np.argmax(cnt)])
+    with SurveyRun(store) as r:
+        r._tile_rows(int(t["tanseg_id"][i]))
+        n0 = r.io_stats()["get_requests"]
+        r._tile_rows(int(t["tanseg_id"][i + 1]))
+        assert r.io_stats()["get_requests"] == n0
+
+
+@needs_run
+def test_close_releases_the_open_files(store):
+    with SurveyRun(store) as r:
+        ra, dec = _points(r, 1)[0]
+        r.visits(ra, dec)
+        r.depth_map(r.bands[0])
+        assert r._shards and r._depth is not None
+    assert not r._shards and r._depth is None

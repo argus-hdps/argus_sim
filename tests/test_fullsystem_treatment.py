@@ -293,7 +293,8 @@ def test_ee50_profile_broadens_the_delivered_psf(tmp_path):
     base = DeliveredPSF.from_config(cfg)
     _, _, hfd0 = base.with_seeing(0.0, band="beta", field_angle_deg=0.0, pixel_phase=(0, 0), return_optical_hfd=True)
     path = tmp_path / "profile.csv"
-    path.write_text(f"band,theta_deg,target_um\nbeta,0.0,{2 * hfd0}\nbeta,2.1,{2 * hfd0}\nrho,0.0,1.0\nrho,2.1,1.0\n")
+    target_um = 2 * hfd0 * cfg.telescope.pixel_size / cfg.telescope.plate_scale  # optical HFD is returned in arcsec
+    path.write_text(f"band,theta_deg,target_um\nbeta,0.0,{target_um}\nbeta,2.1,{target_um}\nrho,0.0,1.0\nrho,2.1,1.0\n")
     cfg.telescope.ee50_profile_path = str(path)
     wide = DeliveredPSF.from_config(cfg)
     _, _, hfd1 = wide.with_seeing(0.0, band="beta", field_angle_deg=0.0, pixel_phase=(0, 0), return_optical_hfd=True)

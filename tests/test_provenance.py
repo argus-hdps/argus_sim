@@ -72,3 +72,28 @@ def test_product_ratchet_len_reads_parquet_metadata(tmp_path):
     assert product_ratchet_len(tmp_path) == 15.0
     (tmp_path / "provenance.json").write_text('{"ratchet_len": 30.0}')
     assert product_ratchet_len(tmp_path) == 30.0
+
+
+def test_record_carries_the_commit_the_run_started_from(monkeypatch):
+    import argus_sim.provenance as prov
+
+    start = {"git_hash": "a" * 40, "git_hash_short": "a" * 7, "git_dirty": False, "git_branch": "main"}
+    later = {"git_hash": "b" * 40, "git_hash_short": "b" * 7, "git_dirty": True, "git_branch": "main"}
+    monkeypatch.setattr(prov, "_START_GIT", None)
+    monkeypatch.setattr(prov, "git_state", lambda: dict(start))
+    assert prov.capture_start_state() == start
+    monkeypatch.setattr(prov, "git_state", lambda: dict(later))  # the checkout moves during the run
+    assert prov.capture_start_state() == start  # captured once
+    rec = prov.provenance_record("unit")
+    assert rec["git_hash"] == start["git_hash"] and rec["git_dirty"] is False
+    assert rec["git_at_write"]["git_hash"] == later["git_hash"]
+    assert prov.capture_start_state(refresh=True) == later
+
+
+def test_survey_construction_captures_the_start_state(monkeypatch):
+    import argus_sim.provenance as prov
+    from argus_sim.survey import Survey
+
+    monkeypatch.setattr(prov, "_START_GIT", None)
+    Survey(with_cradle=False)
+    assert prov._START_GIT is not None

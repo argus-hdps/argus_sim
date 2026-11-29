@@ -35,9 +35,14 @@ def seeing_at_airmass(seeing_zenith, airmass):
 def pickering_airmass(alt_deg: np.ndarray | float) -> np.ndarray | float:
     """Airmass via Pickering (2002, DIO 12(2), Eq. 3).
 
-    Stays finite at the horizon, where sec(z) diverges.
+    Stays finite at the horizon (38.7 at 0 deg), where sec(z) diverges.  Below the horizon (alt < 0) the airmass is
+    undefined and the result is NaN, without a warning, so vectorised callers can mask those rows; NaN input stays NaN.
     """
-    return 1.0 / np.sin(np.radians(alt_deg + 244.0 / (165.0 + 47.0 * np.power(alt_deg, 1.1))))
+    alt = np.asarray(alt_deg, dtype=np.float64)
+    above = alt >= 0.0
+    a = np.where(above, alt, 0.0)
+    x = np.where(above, 1.0 / np.sin(np.radians(a + 244.0 / (165.0 + 47.0 * np.power(a, 1.1)))), np.nan)
+    return x if x.ndim else float(x)
 
 
 # Seasonal seeing from a two-DIMM campaign (Barker et al. 2003, Proc. SPIE 4837, 225-236, 2003SPIE.4837..225B,
@@ -679,8 +684,8 @@ class Observatory:
         Returns
         -------
         tuple
-            Sky brightness (V mag/arcsec^2; for another ``band``, shifted by the band/V sky electron-rate ratio,
-            not referred to the band's AB zero point), Moon distance (deg), Moon altitude (deg),
+            Sky brightness (mag/arcsec^2: V from the S_10 model; any other ``band`` in AB, the component spectra
+            through that band's response against its own AB zero point), Moon distance (deg), Moon altitude (deg),
             Sun altitude (deg) and lunar illumination fraction.
 
         """
@@ -688,16 +693,7 @@ class Observatory:
         v_mag = comp["v_mag"]
 
         if band != "V":
-            sky_v = self._get_spectral_sky("V")
             sky_band = self._get_spectral_sky(band)
-
-            v_electrons = sky_v.sky_electrons(
-                comp["airglow_s10"],
-                comp["zodiacal_s10"],
-                comp["starlight_s10"],
-                comp["moon_s10"],
-                comp["artif_s10"],
-            )
             band_electrons = sky_band.sky_electrons(
                 comp["airglow_s10"],
                 comp["zodiacal_s10"],
@@ -705,7 +701,6 @@ class Observatory:
                 comp["moon_s10"],
                 comp["artif_s10"],
             )
-
-            v_mag = v_mag - 2.5 * np.log10(band_electrons / v_electrons)
+            v_mag = sky_band.mag_from_electrons(band_electrons)
 
         return v_mag, comp["moon_distance_deg"], comp["moon_alt"], comp["sun_alt"], comp["illum_frac"]

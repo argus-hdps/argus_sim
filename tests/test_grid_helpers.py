@@ -60,5 +60,16 @@ def test_grid_pointing():
     assert "az" in sim_table.colnames
 
 
+def test_grid_pointing_logs_the_altitude_cut_it_applied(monkeypatch):
+    from argus_sim import grid_helper
+
+    msgs = []
+    monkeypatch.setattr(grid_helper.log, "info", msgs.append)
+    _, _, ot, _ = grid_pointing(10 * u.deg, 5 * u.deg, 1 * u.deg, 1 * u.deg, n_telescopes=40, min_alt=20)
+    (msg,) = [m for m in msgs if "pointings" in m]
+    alt_cut = float(msg.split("altitude > ")[1].split(" deg")[0])
+    assert alt_cut >= 20 and ot["alt_center"].min() > alt_cut and len(ot) <= 40
+
+
 if __name__ == "__main__":
     pytest.main()

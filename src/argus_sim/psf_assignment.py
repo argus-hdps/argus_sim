@@ -131,6 +131,47 @@ class OtaSharpness:
         mids = (self.theta[:, 1:] + self.theta[:, :-1]) / 2
         self._mids = np.where(np.isnan(mids), np.inf, mids)
         self._tri: dict[int, object] = {}
+        self._clip_counts = np.zeros(3, np.int64)  # rows looked up, seeing outside the grid, blur beyond the grid
+        self._clip_warned = False
+        self._clip_next_log = 10**6
+
+    def _note_clipping(self, seeing, blur_major) -> None:
+        """Count rows whose seeing or blur lies outside the tabulated grids (they are clamped to its edge) and log it.
+
+        Warns on the first clipped call, then logs the cumulative fractions each time the row count passes a power of
+        ten from 10^6, while any row has been clipped.
+        """
+        s = np.asarray(seeing, np.float64)
+        n_s = int(np.count_nonzero((s < self.seeing[0]) | (s > self.seeing[-1])))
+        n_b = 0
+        if blur_major is not None and self.blur is not None:
+            n_b = int(np.count_nonzero(np.asarray(blur_major, np.float64) > self.blur[-1]))
+        self._clip_counts += (s.size, n_s, n_b)
+        if (n_s or n_b) and not self._clip_warned:
+            self._clip_warned = True
+            log.warning(
+                f"Sharpness lookup clamps {n_s / s.size:.2%} of rows to the seeing grid "
+                f'[{self.seeing[0]:.2f}, {self.seeing[-1]:.2f}]" FWHM'
+                + (
+                    ""
+                    if self.blur is None
+                    else f' and {n_b / s.size:.2%} to the blur grid (<= {self.blur[-1]:.2f}" RMS)'
+                )
+            )
+        if self._clip_counts[0] >= self._clip_next_log:
+            while self._clip_next_log <= self._clip_counts[0]:
+                self._clip_next_log *= 10
+            if self._clip_counts[1:].any():
+                f = self.clip_fractions()
+                log.info(
+                    f"Sharpness lookup so far: {f['seeing']:.3%} of {int(self._clip_counts[0])} rows clamped to the "
+                    f"seeing grid, {f['blur']:.3%} to the blur grid"
+                )
+
+    def clip_fractions(self) -> dict[str, float]:
+        """Cumulative fractions of looked-up rows clamped to the seeing and blur grids."""
+        n = max(int(self._clip_counts[0]), 1)
+        return {"rows": int(self._clip_counts[0]), "seeing": self._clip_counts[1] / n, "blur": self._clip_counts[2] / n}
 
     def _triangulation(self, k: int):
         """Delaunay triangulation of OTA k's tabulated positions and their row indices (None if under 3)."""
@@ -193,6 +234,7 @@ class OtaSharpness:
         log-linear in seeing, and with blur axes linear in the blur's major and minor RMS.
         """
         ota = np.asarray(ota, np.intp)
+        self._note_clipping(seeing_arcsec, blur_major)
         idx, wp = self._position_weights(ota, angle_deg, x_mm, y_mm)
         j, f = seeing_bracket(self.seeing, np.asarray(seeing_arcsec, np.float64))
         L = self.log_sharpness

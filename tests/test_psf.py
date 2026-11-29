@@ -436,3 +436,35 @@ def test_gaussian_stamp_bins_exactly_at_any_resolution(res):
     np.testing.assert_allclose([(psf * xx).sum(), (psf * yy).sum()], [c, c], atol=1e-6)
     assert psf.shape == ref.shape and hfd == pytest.approx(ref_hfd, rel=0.01)
     assert np.sum(psf**2) == pytest.approx(np.sum(ref**2), rel=0.002)
+
+
+def test_delivered_psf_rejects_a_stamp_larger_than_the_binned_image():
+    """The packaged table (58 samples at OVERSAMP 2) bins to 29 px at phase 0 and 28 px at phase 0.5."""
+    with pytest.raises(ValueError, match="smaller than stamp_size 30"):
+        DeliveredPSF(fits_path=DEFAULT_PSF_FITS, plate_scale=1.007, pixel_size=3.76, stamp_size=30)
+    psf = DeliveredPSF(fits_path=DEFAULT_PSF_FITS, plate_scale=1.007, pixel_size=3.76, stamp_size=29)
+    assert psf.with_seeing(1.0, band="beta", field_angle_deg=0.0, pixel_phase=(0, 0))[0].shape == (29, 29)
+    with pytest.raises(ValueError, match="smaller than stamp_size 29"):
+        psf.with_seeing(1.0, band="beta", field_angle_deg=0.0, pixel_phase=(0.5, 0.5))
+    with pytest.raises(ValueError, match="smaller than stamp_size 29"):
+        psf.sharpness_grid("beta", 0, [1.0], [(0.5, 0.5)])
+
+
+def test_delivered_psf_needs_an_rng_to_draw():
+    psf = DeliveredPSF(fits_path=DEFAULT_PSF_FITS, plate_scale=1.007, pixel_size=3.76, randomize_pixel_phase=True)
+    with pytest.raises(ValueError, match="pass a seeded rng"):
+        psf.with_seeing(1.0, band="beta")  # random field position
+    with pytest.raises(ValueError, match="pass a seeded rng"):
+        psf.with_seeing(1.0, band="beta", field_angle_deg=1.0)  # random pixel phase
+    psf.with_seeing(1.0, band="beta", field_angle_deg=1.0, pixel_phase=(0, 0))  # nothing drawn
+    a = psf.with_seeing(1.0, band="beta", rng=np.random.default_rng(5))[0]
+    b = psf.with_seeing(1.0, band="beta", rng=np.random.default_rng(5))[0]
+    np.testing.assert_array_equal(a, b)
+
+
+def test_delivered_optical_hfd_is_in_arcsec():
+    psf = DeliveredPSF(fits_path=DEFAULT_PSF_FITS, plate_scale=1.007, pixel_size=3.76)
+    _, _, hfd = psf.with_seeing(0.0, band="beta", field_angle_deg=0.0, pixel_phase=(0, 0), return_optical_hfd=True)
+    optics = psf._optics("beta", 0)
+    hfd_um = _half_flux_diameter(optics, psf._spacing)
+    assert hfd == pytest.approx(hfd_um * 1.007 / 3.76, rel=1e-12)

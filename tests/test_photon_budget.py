@@ -543,3 +543,20 @@ def test_limiting_magnitude_self_consistency(
             f"SNR={recovered_snr:.6f}, expected={snr_threshold}"
         ),
     )
+
+
+def test_flux_at_snr_noise_dict_is_single_frame_for_arrays():
+    """noise_dict["noise"] is the single-frame noise for array inputs too (no in-place division by sqrt(coadd_n))."""
+    nb = NoiseBudget(read_noise=1.4 * u.electron, dark_current=0.0022 * u.electron / u.second)
+    sky = np.array([10.0, 20.0]) * u.electron / u.second
+    sharp = np.array([0.05, 0.08])
+    flux, d = nb.get_flux_at_snr(5.0, None, sky, 60 * u.s, 0.5, coadd_n=4, sharpness=sharp)
+    single = np.sqrt(flux.value * 0.5 + (1.4**2 + 0.0022 * 60 + sky.value * 60) / sharp)
+    np.testing.assert_allclose(d["noise"], single)
+
+
+def test_noise_budget_default_read_noise_is_the_config_value():
+    """NoiseBudget() takes the run configuration's telescope.readnoise, not a hard-coded value."""
+    from argus_sim import c
+
+    assert NoiseBudget().read_noise == c.telescope.readnoise * u.electron

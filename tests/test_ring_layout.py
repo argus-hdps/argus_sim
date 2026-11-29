@@ -131,3 +131,25 @@ class TestStripAssignment:
         cam = cam.copy()
         cam = assign_filters(cam, ["beta", "rho"], cell_size=5.0)
         assert set(cam["filter"]) == {"beta", "rho"}
+
+
+def test_strip_rule_floors_so_every_strip_has_the_cell_width():
+    """Strips: x = zd sin(az) in [-cell, 0) and [0, cell) fall in different strips (truncation merged them)."""
+    import astropy.table as tbl
+
+    zd = np.array([1.5, 0.5, 0.5, 1.5])  # with az 270 (west, x < 0) and 90 (east, x > 0)
+    cam = tbl.Table({"alt_center": 90.0 - zd, "az_center": [270.0, 270.0, 90.0, 90.0]})
+    cam = assign_filters(cam, ["beta", "rho"], cell_size=1.0)
+    assert list(cam["filter"]) == ["beta", "rho", "beta", "rho"]
+
+
+def test_adopted_layout_takes_its_bands_from_the_table_not_the_strip_rule(monkeypatch):
+    from argus_sim import ring_layout
+    from argus_sim.coverage_exact import Layout
+
+    def boom(*a, **k):
+        raise AssertionError("strip rule used")
+
+    monkeypatch.setattr(ring_layout, "assign_filters", boom)
+    lay = Layout.from_config("A170r_1200", ["beta", "rho", "beta", "rho"])
+    assert len(lay.band) == 1200

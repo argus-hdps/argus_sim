@@ -841,6 +841,7 @@ def evaluate_single_image_depth(
     cadence_n_eff: dict[str, float] | None = None,
     elongation_arcsec: float = 0.0,
     elongation_angle_deg: float = 0.0,
+    psf_rng: np.random.Generator | None = None,
 ) -> DepthResult:
     """Compute single-image limiting magnitude at one grid point.
 
@@ -882,6 +883,9 @@ def evaluate_single_image_depth(
     elongation_angle_deg : float
         Position angle of the elongation trail in degrees, measured
         counterclockwise from the x-axis.  Default 0.0.
+    psf_rng : numpy.random.Generator, optional
+        Generator for the PSF model's own draws (DeliveredPSF's detector position).  ForwardMC passes one spawned
+        from its seeded generator.
 
     Returns
     -------
@@ -916,6 +920,8 @@ def evaluate_single_image_depth(
         if isinstance(psf_model, DeliveredPSF):
             if pixel_phase is not None:
                 psf_kwargs["pixel_phase"] = pixel_phase
+        if psf_rng is not None:
+            psf_kwargs["rng"] = psf_rng
         psf_array, delivered_size, optical_size = psf_model.with_seeing(**psf_kwargs)
         if elongation_arcsec > 0:
             psf_array = elongate_psf(psf_array, elongation_arcsec, elongation_angle_deg, psf_model.plate_scale)
@@ -1146,6 +1152,9 @@ class ForwardMC:
     ) -> SampleResult:
         """Run one MC sample: perturb config, evaluate grid ratchets, scale."""
         cfg, theta = perturb_config(self.base_config, self._sample_priors, rng)
+        # The PSF's field-position draws come from a child of the MC generator: spawning advances the seed sequence,
+        # not rng's stream, so every other draw of the sample is unchanged.
+        psf_rng = rng.spawn(1)[0]
 
         if self._lunar_mode == "bright":
             cfg.survey.base_cadence_s = cfg.survey.fast_cadence_s
@@ -1251,6 +1260,7 @@ class ForwardMC:
                 cadence_n_eff=cadence_n_eff,
                 elongation_arcsec=elongation,
                 elongation_angle_deg=elongation_angle,
+                psf_rng=psf_rng,
             )
             depths = dr.single_depths
             sat_mags_i = dr.sat_mags

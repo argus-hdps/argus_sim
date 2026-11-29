@@ -477,6 +477,12 @@ class DeliveredPSF:
             )
         self._images /= self._images.sum(axis=(1, 2), keepdims=True)
         self._spacing = pixel_size / self._oversample
+        # A pixel phase drops up to OVERSAMP - 1 leading samples before binning; _bin_stamp checks each phase.
+        if npix // self._oversample < stamp_size:
+            raise ValueError(
+                f"{fits_path}: a {npix}-sample PSF at OVERSAMP {self._oversample} bins to "
+                f"{npix // self._oversample} pixels, smaller than stamp_size {stamp_size}"
+            )
 
         self._band_index: dict[str, tuple[np.ndarray, np.ndarray]] = {}
         self._band_xy: dict[str, np.ndarray | None] = {}
@@ -610,7 +616,8 @@ class DeliveredPSF:
         band : str
             Survey band name (``beta`` or ``rho``).
         rng : np.random.Generator, optional
-            Random generator for the field position and pixel phase draws.
+            Random generator for the field position and pixel phase draws; required whenever one is drawn
+            (``field_angle_deg`` None, or ``pixel_phase`` None with ``randomize_pixel_phase``).
         pixel_phase : tuple[float, float], optional
             Subpixel phase offset ``(phase_y, phase_x)`` each in ``[0, 1)``,
             controlling where the detector pixel grid falls relative to the
@@ -622,8 +629,7 @@ class DeliveredPSF:
             used.
         return_optical_hfd : bool
             If True, also return the optics-only HFD (before seeing
-            convolution) in microns as a third element (GaussianPSF
-            returns it in arcsec).
+            convolution) in arcsec as a third element, as GaussianPSF does.
         field_angle_deg : float, optional
             Field angle (degrees from the OTA's optical axis) to evaluate at: the
             nearest tabulated angle is used.  When None (default) a random
@@ -637,13 +643,17 @@ class DeliveredPSF:
             ``(stamp, hfd)``: normalized PSF stamp and half-flux diameter
             in arcseconds.  When ``return_optical_hfd`` is True, returns
             ``(stamp, hfd, optical_hfd)`` where ``optical_hfd`` is the
-            HFD before atmospheric seeing convolution.
+            HFD in arcsec before atmospheric seeing convolution.
 
         """
-        _rng = rng if rng is not None else np.random.default_rng()
-
+        _rng = rng
         if band not in self._band_index:
             raise ValueError(f"Band '{band}' not in the PSF file (bands {sorted(self._band_index)})")
+        if rng is None and (field_angle_deg is None or (pixel_phase is None and self.randomize_pixel_phase)):
+            raise ValueError(
+                "DeliveredPSF.with_seeing draws a field position or pixel phase here: pass a seeded rng, "
+                "or both field_angle_deg and pixel_phase"
+            )
         angles, rows = self._band_index[band]
 
         if field_angle_deg is None:
@@ -656,7 +666,8 @@ class DeliveredPSF:
         nearest_idx = int(np.argmin(np.abs(angles - theta_deg)))
         psf = self._optics(band, nearest_idx)
 
-        optical_hfd = _half_flux_diameter(psf, self._spacing) if return_optical_hfd else None
+        arcsec_per_sample = self._spacing * self.plate_scale / self.pixel_size
+        optical_hfd = _half_flux_diameter(psf, arcsec_per_sample) if return_optical_hfd else None
 
         psf = self._with_seeing_kernel(psf, seeing)
         stamp = self._bin_stamp(psf, self._phase_offsets(pixel_phase, _rng))
@@ -708,6 +719,11 @@ class DeliveredPSF:
         nx = psf.shape[1] // ds
         psf = psf[: ny * ds, : nx * ds]
         psf = psf.reshape(ny, ds, nx, ds).sum(axis=(1, 3))
+        if min(ny, nx) < self.stamp_size:
+            raise ValueError(
+                f"at sample offsets {offsets} the PSF bins to {ny} x {nx} pixels, smaller than stamp_size "
+                f"{self.stamp_size}"
+            )
 
         cy, cx = np.unravel_index(np.argmax(psf), psf.shape)
         half = self.stamp_size // 2

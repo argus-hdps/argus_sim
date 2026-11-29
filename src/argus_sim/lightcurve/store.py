@@ -11,9 +11,11 @@ A run is written in time order (``epochs/ratchet_NNNNNNN.npz``), but a light cur
    rotations, OTA frames, transparencies and throughput table frozen into the store (``geometry``). The build
    recomputes them for every row and stops if any differs from the run's value by more than ``TOLERANCE``.
 
-Finished shards are never rewritten, so an interrupted build resumes where it stopped. The store directory holds
-everything a user needs (``index.json``, ``ratchets.npz``, ``layout.npz``, ``tiles.npz``, ``pairs/``,
-``depth.parquet``, ``nights.parquet``, ``manifest.json``); ``build/`` is scratch space and is not part of it.
+Finished stages are kept under a key of their inputs (the run, the layout, the site, the throughput table and the
+build settings), so an interrupted build resumes where it stopped and a build with other inputs starts again. The
+store directory holds everything a user needs (``index.json``, ``ratchets.npz``, ``layout.npz``, ``tiles.npz``,
+``pairs/``, ``depth.parquet``, ``nights.parquet``, ``manifest.json``); ``build/`` is scratch space and is not part
+of it.
 """
 
 from __future__ import annotations
@@ -25,7 +27,9 @@ import json
 import multiprocessing as mp
 import os
 import resource
+import sys
 import time
+from collections import deque
 
 import numpy as np
 import pyarrow as pa
@@ -110,10 +114,11 @@ def log_quantisation(lo: float, hi: float) -> dict:
     return {"encoding": "uint16 code c, value exp(ln_min + c * ln_step)", "ln_min": a - pad, "ln_step": step}
 
 
-def throughput_table(bands: list[str]) -> dict:
+def throughput_table(bands: list[str], run_bands: list[str] | None = None) -> dict:
     """Return the signal-throughput tables of the current configuration, as the survey builds them.
 
     The tables include the relative-illumination curve when one is configured. The build checks them against the run.
+    ``run_bands`` are the run's own band names (``bands`` canonicalised), under which the curve may be keyed.
     """
     from .. import ABPhot, SystemThroughput, c
     from ..spectral_sky import build_band_params
@@ -135,11 +140,64 @@ def throughput_table(bands: list[str]) -> dict:
         out["definition"] += (
             " x interp(field_angle, relative_illumination.theta_deg[band], relative_illumination.rel_illum[band])"
         )
+        curves = [_band_curve(ri, raw, b) for raw, b in zip(run_bands or bands, bands)]
         out["relative_illumination"] = {
-            "theta_deg": [np.asarray(ri[b][0], np.float64).tolist() for b in bands],
-            "rel_illum": [np.asarray(ri[b][1], np.float64).tolist() for b in bands],
+            "theta_deg": [np.asarray(th, np.float64).tolist() for th, _ in curves],
+            "rel_illum": [np.asarray(v, np.float64).tolist() for _, v in curves],
         }
     return out
+
+
+def _band_curve(table: dict, raw: str, band: str):
+    """Return a per-band curve keyed by the run's band name ``raw``, else by its canonical name ``band``."""
+    for key in (raw, band):
+        if key in table:
+            return table[key]
+    raise KeyError(f"The relative-illumination curve has no band {raw!r} or {band!r}; it has {sorted(table)}.")
+
+
+def _digest(obj) -> str:
+    """Return the sha256 of ``obj`` as canonical JSON (arrays as their dtype, shape and bytes)."""
+
+    def enc(v):
+        if isinstance(v, np.ndarray):
+            a = np.ascontiguousarray(v)
+            return {"dtype": a.dtype.str, "shape": a.shape, "sha256": hashlib.sha256(a.tobytes()).hexdigest()}
+        if isinstance(v, np.generic):
+            return v.item()
+        raise TypeError(f"cannot hash {type(v)}")
+
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, default=enc).encode()).hexdigest()
+
+
+def run_identity(run_dir: str, files: list[str]) -> dict:
+    """Return what identifies a run's records: its manifest and provenance hashes and its ratchet files' sizes."""
+
+    def sha(name):
+        path = os.path.join(run_dir, name)
+        if not os.path.isfile(path):
+            return None
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+
+    sizes = [(os.path.basename(f), os.path.getsize(f)) for f in files]
+    return {
+        "exact_manifest": sha("exact_manifest.json"),
+        "provenance": sha("provenance.json"),
+        "ratchet_files": hashlib.sha256(json.dumps(sizes).encode()).hexdigest(),
+        "n_ratchet_files": len(files),
+    }
+
+
+def _stored_key(path: str) -> str | None:
+    """Return the ``cache_key`` saved in an .npz, or None when the file or the key is missing."""
+    if not os.path.isfile(path):
+        return None
+    try:
+        with np.load(path, allow_pickle=False) as z:
+            return str(z["cache_key"]) if "cache_key" in z.files else None
+    except (OSError, ValueError):
+        return None
 
 
 # ---------------------------------------------------------------------- stage 1 workers
@@ -185,7 +243,10 @@ def _census(args):
         tb = np.unique(d["tel_id"].astype(np.int64) * 256 + d["band"].astype(np.int64))
         noise = d["noise"]
         nrange = (float(noise.min()), float(noise.max())) if len(noise) else (np.inf, -np.inf)
-    return scal, R, Rm, u, cnt, len(tid) - pf, chk, tb, nrange
+        geom = _WORKER["geom"]
+        recorded = np.zeros(len(geom.tel_id), bool)
+        recorded[geom.ota(np.unique(d["tel_id"]))] = True
+    return scal, R, Rm, u, cnt, len(tid) - pf, chk, tb, nrange, np.packbits(recorded)
 
 
 def _extract(args):
@@ -215,15 +276,35 @@ def _compact(shard: int) -> dict:
     W = _WORKER
     out = shard_path(W["index_dir"], shard)
     side = os.path.join(W["build_dir"], "compact", f"shard_{shard:04d}.npz")
-    if os.path.isfile(out) and os.path.isfile(side):
+    if os.path.isfile(out) and _stored_key(side) == W["cache_key"]:
         with np.load(side, allow_pickle=False) as z:
             return {k: z[k] for k in z.files}
+    tmp = out + ".tmp"
+    try:
+        return _compact_shard(shard, out, side, tmp)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def _compact_shard(shard: int, out: str, side: str, tmp: str) -> dict:
+    W = _WORKER
     geom = W["geom"]
     rat = W["ratchet"]
-    pf = pq.ParquetFile(shard_path(W["sorted_dir"], shard))
-    tmp = out + ".tmp"
-    writer = pq.ParquetWriter(
-        tmp,
+    with pq.ParquetFile(shard_path(W["sorted_dir"], shard)) as pf, _pair_writer(tmp) as writer:
+        res = _compact_rows(pf, writer, geom, rat)
+    summary = dict(shard=np.int64(shard), cache_key=np.str_(W["cache_key"]), **res)
+    stmp = side + ".tmp.npz"
+    np.savez(stmp, **summary)
+    os.replace(tmp, out)
+    os.replace(stmp, side)
+    return summary
+
+
+def _pair_writer(path: str) -> pq.ParquetWriter:
+    return pq.ParquetWriter(
+        path,
         PAIR_SCHEMA,
         compression="zstd",
         compression_level=6,
@@ -231,12 +312,17 @@ def _compact(shard: int) -> dict:
         column_encoding={"ratchet": "DELTA_BINARY_PACKED", "partial": "RLE", "sigma_bkg_q": "BYTE_STREAM_SPLIT"},
         write_statistics=False,
     )
+
+
+def _compact_rows(pf: pq.ParquetFile, writer: pq.ParquetWriter, geom: g.Geometry, rat: dict) -> dict:
+    """Recompute, check and write the pair rows of every tile of a sorted shard; return the shard's sums."""
     buf, buf_rows, group = [], 0, 0
     tiles = {k: [] for k in ("tanseg_id", "row_group", "offset", "n_rows")}
     depth_rows = []
     worst = {k: 0.0 for k in TOLERANCE}
     n_cov_bad = 0
     n_rows = 0
+    n_partial = 0
 
     def flush():
         nonlocal buf, buf_rows, group
@@ -257,6 +343,7 @@ def _compact(shard: int) -> dict:
         n_cov_bad += res["n_cov_bad"]
         depth_rows.extend(res["depth"])
         n = len(d["ratchet"])
+        n_partial += int(np.count_nonzero(d["partial"]))
         tiles["tanseg_id"].append(tid)
         tiles["row_group"].append(group)
         tiles["offset"].append(buf_rows)
@@ -268,11 +355,10 @@ def _compact(shard: int) -> dict:
             flush()
     if buf:
         flush()
-    writer.close()
     dcols = list(zip(*depth_rows)) if depth_rows else [[] for _ in range(9)]
-    summary = dict(
-        shard=np.int64(shard),
+    return dict(
         n_rows=np.int64(n_rows),
+        n_partial=np.int64(n_partial),
         n_cov_bad=np.int64(n_cov_bad),
         **{f"worst_{k}": np.float64(v) for k, v in worst.items()},
         **{f"tile_{k}": np.asarray(v, np.int64) for k, v in tiles.items()},
@@ -286,11 +372,6 @@ def _compact(shard: int) -> dict:
         depth_n_slots_1=np.asarray(dcols[7], np.int64),
         depth_n_frames=np.asarray(dcols[8], np.int64),
     )
-    stmp = side + ".tmp.npz"
-    np.savez(stmp, **summary)
-    os.replace(tmp, out)
-    os.replace(stmp, side)
-    return summary
 
 
 def _tile(tid: int, d: dict, geom: g.Geometry, rat: dict) -> dict:
@@ -321,7 +402,12 @@ def _tile(tid: int, d: dict, geom: g.Geometry, rat: dict) -> dict:
     exptime = rat["exptime_s"][rpos]
     fast = exptime < W["base_cadence_s"]
     weights = np.stack(
-        [n_epochs * tp**2 / sig**2, np.where(fast, 0, n_epochs), np.where(fast, n_epochs, 0), n_epochs * exptime]
+        [
+            n_epochs * (exptime / W["base_cadence_s"]) ** (2 if W["ivar_scaled"] else 0) * tp**2 / sig**2,
+            np.where(fast, 0, n_epochs),
+            np.where(fast, n_epochs, 0),
+            n_epochs * exptime,
+        ]
     )
     period = rat["period"][rpos]
     bp = band.astype(np.int64) * W["n_periods"] + period
@@ -352,20 +438,61 @@ def _tile(tid: int, d: dict, geom: g.Geometry, rat: dict) -> dict:
             int(rat["n_epochs"][rpos[sel]].sum()),
         )
     owned = np.asarray(owned_mask(np.array([tid])))[0].reshape(g.GRID, g.GRID)
-    depth = dp.tile_rows(tid, acc.sums(), owned, counts, W["zeropoints"])
+    depth = dp.tile_rows(
+        tid,
+        acc.sums(),
+        owned,
+        counts,
+        W["zeropoints"],
+        nsigma=W["nsigma"],
+        base_s=W["base_cadence_s"],
+        fast_s=W["fast_cadence_s"],
+        ivar_scaled=W["ivar_scaled"],
+    )
     pairs = dict(ratchet=d["ratchet"], tel_id=d["tel_id"], partial=d["partial"], sigma_bkg_q=code)
     return dict(pairs=pairs, depth=depth, worst=worst, n_cov_bad=n_cov_bad)
 
 
 # ---------------------------------------------------------------------- build
 def _rss_gb() -> float:
-    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6
+    """Peak resident memory of this process, GB (``ru_maxrss`` is in bytes on macOS, KiB elsewhere)."""
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak / 1e9 if sys.platform == "darwin" else peak * 1024 / 1e9
 
 
 def _write_atomic_npz(path: str, compressed: bool = False, **arrays) -> None:
     tmp = path + ".tmp.npz"
     (np.savez_compressed if compressed else np.savez)(tmp, **arrays)
     os.replace(tmp, path)
+
+
+def _read_json(path: str) -> dict:
+    """Return the JSON object in ``path``, or {} when there is no such file."""
+    if not os.path.isfile(path):
+        return {}
+    with open(path) as f:
+        return json.load(f)
+
+
+def _reset_stale_sorted(sorted_dir: str, key: str) -> None:
+    """Remove the sorted shards of ``build/sorted`` when they were written for another run or plan."""
+    key_path = os.path.join(sorted_dir, "plan_key.json")
+    if _read_json(key_path).get("cache_key") == key:
+        return
+    stale = glob.glob(os.path.join(sorted_dir, "pairs", "shard_*.parquet"))
+    if stale:
+        log.info(f"Removing {len(stale)} sorted shards written for another run or plan.")
+    for path in stale:
+        os.remove(path)
+    _write_json(key_path, {"cache_key": key})
+
+
+def _remove_compact_outputs(index_dir: str, build_dir: str, n_shards: int) -> None:
+    """Remove the compact shards and their summaries, so a build after a failed check recomputes them."""
+    for s in range(n_shards):
+        for path in (shard_path(index_dir, s), os.path.join(build_dir, "compact", f"shard_{s:04d}.npz")):
+            if os.path.isfile(path):
+                os.remove(path)
 
 
 def _write_json(path: str, obj) -> None:
@@ -376,8 +503,13 @@ def _write_json(path: str, obj) -> None:
 
 
 def _plan(tile_counts: np.ndarray, rows_per_pass: int, rows_per_shard: int, tiles_per_shard: int) -> dict:
-    """Assign tiles (in tanseg order) to shards and shards to passes. No pass or shard splits a tile."""
+    """Assign tiles (in tanseg order) to shards and shards to passes. No pass or shard splits a tile.
+
+    A tile with more rows than ``rows_per_pass`` gets a pass of its own, which then holds more than the bound.
+    """
     nz = np.flatnonzero(tile_counts)
+    if len(nz) == 0:
+        raise ValueError("No tile has pair rows to index.")
     shard = np.empty(len(nz), np.int32)
     rg = np.empty(len(nz), np.int32)
     shard_pass = []
@@ -455,8 +587,7 @@ def build_index(
         os.makedirs(d, exist_ok=True)
     with open(os.path.join(run_dir, "exact_manifest.json")) as f:
         manifest = json.load(f)
-    prov_path = os.path.join(run_dir, "provenance.json")
-    prov = json.load(open(prov_path)) if os.path.isfile(prov_path) else {}
+    prov = _read_json(os.path.join(run_dir, "provenance.json"))
     layout = layout or prov.get("ring_layout")
     if layout is None:
         raise ValueError("The run's provenance.json does not name its ring_layout. Pass layout=.")
@@ -464,18 +595,32 @@ def build_index(
     bands = [canonical_band(b) for b in manifest["bands"]]
     band_zeropoints = {canonical_band(b): v for b, v in manifest["band_zeropoints"].items()}
     log.info(f"Building the visit store of {run_dir} ({len(files)} ratchets, layout {layout}) in {index_dir}.")
+    from .. import c
+    from ..provenance import capture_start_state
+    from ..tanseg_coverage import run_ivar_convention
+
+    git = capture_start_state()
+    tp_table = throughput_table(bands, [str(b) for b in manifest["bands"]])
+    nsigma = float(manifest.get("detection_snr", c.survey.detection_snr))
+    site = {k: float(getattr(c.observatory, k)) for k in ("latitude", "longitude", "altitude")}
+    identity = run_identity(run_dir, files)
+    census_key = _digest(
+        {"run": identity, "layout": geom.arrays(), "site": site, "check_every": int(check_every), "version": 1}
+    )
 
     # ---- stage 1: census and sort
     ctx = mp.get_context("forkserver")
     universe = sh.tiles()["tanseg_id"]
     census_path = os.path.join(build_dir, "census.npz")
     with ctx.Pool(workers, initializer=_init_worker, initargs=({"geom": geom.arrays()},)) as pool:
-        if os.path.isfile(census_path) and len(np.load(census_path)["ratchet"]) == len(files):
+        if _stored_key(census_path) == census_key:
             log.info("Reusing the census from an earlier build.")
-            cz = dict(np.load(census_path))
+            with np.load(census_path, allow_pickle=False) as z:
+                cz = {k: z[k] for k in z.files}
+            fresh = False
         else:
             cz = _run_census(pool, files, universe, check_every)
-            _write_atomic_npz(census_path, **cz)
+            fresh = True
         log.info(
             f"Census: {int(cz['tile_counts'].sum()):,} pair rows ({int(cz['n_partial'].sum()):,} partial) in "
             f"{int((cz['tile_counts'] > 0).sum()):,} tiles; mask check {int(cz['check_bad'])} of "
@@ -486,10 +631,14 @@ def build_index(
                 f"The recomputed partial masks differ from the run's in {int(cz['check_bad'])} of "
                 f"{int(cz['check_bits'])} bits. The layout {layout!r} or the site in the configuration is not the run's."
             )
+        if fresh:
+            _write_atomic_npz(census_path, **cz, cache_key=np.str_(census_key))
         rows_per_pass = int(max_memory_gb * 1e9 / BYTES_PER_ROW_IN_PASS)
         counts = cz["tile_counts"]
         if tanseg_range is not None:
             counts = np.where((universe >= tanseg_range[0]) & (universe <= tanseg_range[1]), counts, 0)
+            if not counts.any():
+                raise ValueError(f"tanseg_range {tuple(tanseg_range)} holds no tile with pair rows in this run.")
         plan = _plan(counts, rows_per_pass, rows_per_shard, tiles_per_shard)
         n_pass = int(plan["shard_pass"].max()) + 1
         n_shards = len(plan["shard_pass"])
@@ -505,41 +654,68 @@ def build_index(
                 raise FileNotFoundError(f"{sorted_dir}/pairs does not hold shards 0..{n_shards - 1}.")
             n_pass = 0
             log.info(f"Using the {n_shards} sorted shards of {sorted_dir} in place of the sort passes.")
+        else:
+            _reset_stale_sorted(
+                sorted_dir, _digest({"run": identity, "plan": plan, "rows_per_pass": rows_per_pass, "version": 1})
+            )
+
+        # ---- per-ratchet tables and constants
+        planned = planned_nights(run_dir) if prov else np.unique(cz["night"])
+        labels = sorted({dp.half_year(n) for n in planned})
+        period = np.array([labels.index(dp.half_year(n)) for n in cz["night"]], np.int16)
+        moon = moon_vectors(cz["mjd_mid"])
+        n_slots = np.rint(cz["n_epochs"] * cz["exptime_s"] / 60.0).astype(np.int64)
+        rat = {k: cz[k] for k in RATCHET_KEYS}
+        rat.update(
+            rotation=cz["rotation"],
+            rotation_mid=cz["rotation_mid"],
+            moon_altaz=moon,
+            period=period,
+            ota_recorded=cz["ota_recorded"],
+        )
+        quant = log_quantisation(float(cz["noise_min"].min()), float(cz["noise_max"].max()))
+        if quant["ln_step"] / 2 > TOLERANCE["sigma_bkg_e"]:
+            raise RuntimeError(f"sigma_bkg_e spans too wide a range for 16 bits: step {quant['ln_step']:.2e}.")
+        tb = cz["tel_band"]
+        band_of_tel = np.full(int(geom.tel_id.max()) + 1, -1, np.int8)
+        band_of_tel[tb // 256] = tb % 256
+        zps = [(band_zeropoints[b]["zp_photons_per_sec"], band_zeropoints[b]["band_qe"]) for b in bands]
+        cadence = manifest.get("cadence") or {}
+        base_cadence_s = float(cadence.get("base_cadence_s", c.survey.base_cadence_s))
+        fast_cadence_s = float(cadence.get("fast_cadence_s", c.survey.fast_cadence_s))
+        ivar_scaled, _ = run_ivar_convention(manifest)
+        compact_key = _digest(
+            {
+                "census": census_key,
+                "sorted_from": sorted_from and sorted_dir,
+                "plan": [tile_tid, tile_n, plan["shard"]] if sorted_from is None else n_shards,
+                "tp_table": tp_table,
+                "quant": quant,
+                "zeropoints": zps,
+                "labels": labels,
+                "base_cadence_s": base_cadence_s,
+                "fast_cadence_s": fast_cadence_s,
+                "ivar_scaled": ivar_scaled,
+                "nsigma": nsigma,
+                "version": 1,
+            }
+        )
 
         def shard_done(s):
-            return os.path.isfile(shard_path(index_dir, s)) and os.path.isfile(
-                os.path.join(build_dir, "compact", f"shard_{s:04d}.npz")
-            )
+            side = os.path.join(build_dir, "compact", f"shard_{s:04d}.npz")
+            return os.path.isfile(shard_path(index_dir, s)) and _stored_key(side) == compact_key
 
         for p in range(n_pass):
             shards = np.flatnonzero(plan["shard_pass"] == p)
             if all(os.path.isfile(shard_path(sorted_dir, s)) or shard_done(s) for s in shards):
                 log.info(f"Sort pass {p + 1}/{n_pass} was finished by an earlier build.")
                 continue
-            _run_pass(pool, files, p, n_pass, shards, plan, tile_tid, tile_n, sorted_dir)
+            _run_pass(pool, files, p, n_pass, shards, plan, tile_tid, tile_n, sorted_dir, window=4 * workers)
             done = (p + 1) / n_pass
             el = time.time() - t_start
             log.info(f"Sort pass {p + 1}/{n_pass} written; {el / 60:.1f} min elapsed, peak RSS {_rss_gb():.2f} GB.")
             if done < 1:
                 log.info(f"About {el / done * (1 - done) / 60:.0f} min left in the sort.")
-
-    # ---- per-ratchet tables and constants
-    planned = planned_nights(run_dir) if prov else np.unique(cz["night"])
-    labels = sorted({dp.half_year(n) for n in planned})
-    period = np.array([labels.index(dp.half_year(n)) for n in cz["night"]], np.int16)
-    moon = moon_vectors(cz["mjd_mid"])
-    n_slots = np.rint(cz["n_epochs"] * cz["exptime_s"] / 60.0).astype(np.int64)
-    rat = {k: cz[k] for k in RATCHET_KEYS}
-    rat.update(rotation=cz["rotation"], rotation_mid=cz["rotation_mid"], moon_altaz=moon, period=period)
-    quant = log_quantisation(float(cz["noise_min"].min()), float(cz["noise_max"].max()))
-    if quant["ln_step"] / 2 > TOLERANCE["sigma_bkg_e"]:
-        raise RuntimeError(f"sigma_bkg_e spans too wide a range for 16 bits: step {quant['ln_step']:.2e}.")
-    tp_table = throughput_table(bands)
-    tb = cz["tel_band"]
-    band_of_tel = np.full(int(geom.tel_id.max()) + 1, -1, np.int8)
-    band_of_tel[tb // 256] = tb % 256
-    zps = [(band_zeropoints[b]["zp_photons_per_sec"], band_zeropoints[b]["band_qe"]) for b in bands]
-    from .. import c
 
     state = dict(
         geom=geom.arrays(),
@@ -553,7 +729,11 @@ def build_index(
         n_bands=len(bands),
         n_periods=len(labels),
         zeropoints=zps,
-        base_cadence_s=float(c.survey.base_cadence_s),
+        base_cadence_s=base_cadence_s,
+        fast_cadence_s=fast_cadence_s,
+        ivar_scaled=ivar_scaled,
+        nsigma=nsigma,
+        cache_key=compact_key,
     )
 
     # ---- stage 2: compact shards, depth maps, checks
@@ -572,6 +752,7 @@ def build_index(
     log.info(f"Recomputed columns against the run: n_covered differs in {n_cov_bad} rows; largest differences {worst}.")
     over = {k: v for k, v in worst.items() if v > TOLERANCE[k]}
     if over or n_cov_bad:
+        _remove_compact_outputs(index_dir, build_dir, n_shards)
         raise RuntimeError(
             f"Recomputed columns differ from the run beyond tolerance: {over}, n_covered in {n_cov_bad} rows. "
             "The configuration (layout, site, throughputs) is not the run's."
@@ -582,7 +763,12 @@ def build_index(
         k: np.concatenate([s[f"tile_{k}"] for s in summaries]) for k in ("tanseg_id", "row_group", "offset", "n_rows")
     }
     tiles["shard"] = np.concatenate([np.full(len(s["tile_tanseg_id"]), int(s["shard"])) for s in summaries])
-    if np.any(tiles["tanseg_id"] != tile_tid) or np.any(tiles["n_rows"] != tile_n):
+    if (
+        len(tiles["tanseg_id"]) != len(tile_tid)
+        or np.any(tiles["tanseg_id"] != tile_tid)
+        or np.any(tiles["n_rows"] != tile_n)
+    ):
+        _remove_compact_outputs(index_dir, build_dir, n_shards)
         raise RuntimeError("The compact shards do not hold the planned tiles.")
     _write_atomic_npz(
         os.path.join(index_dir, "tiles.npz"),
@@ -598,12 +784,11 @@ def build_index(
     depth_groups = _write_depth(os.path.join(index_dir, "depth.parquet"), summaries, bands, labels)
     _write_nights(run_dir, os.path.join(index_dir, "nights.parquet"))
 
-    from ..provenance import git_state
-
-    span_path = os.path.join(run_dir, "span_summary.json")
-    span = json.load(open(span_path)) if os.path.isfile(span_path) else {}
-    git = git_state()
-    size = sum(os.path.getsize(p) for p in glob.glob(os.path.join(index_dir, "pairs", "*.parquet")))
+    span = _read_json(os.path.join(run_dir, "span_summary.json"))
+    for p in glob.glob(os.path.join(index_dir, "pairs", "shard_*.parquet")):
+        if int(os.path.basename(p)[6:10]) >= n_shards:  # left by an earlier build with more shards
+            os.remove(p)
+    size = sum(os.path.getsize(shard_path(index_dir, s)) for s in range(n_shards))
     kept = np.unique(cz["night"])
     index = {
         "format_version": FORMAT_VERSION,
@@ -612,10 +797,11 @@ def build_index(
             "shard, row group, offset and row count of each tile); rows in ratchet order within a tile"
         ),
         "created_utc": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
-        "source_run": run_dir,
+        "source_run": os.path.basename(run_dir),
         "source_run_git_hash": prov.get("git_hash"),
         "argus_sim_commit": git["git_hash"],
         "argus_sim": git,
+        "run_identity": identity,
         "bands": bands,
         "zeropoints": band_zeropoints,
         "plan": {
@@ -630,6 +816,7 @@ def build_index(
         "periods": labels,
         "settings": _settings(prov, span),
         "depth_convention": manifest.get("depth_convention"),
+        **{k: manifest[k] for k in ("seeing", "camera_downtime") if k in manifest},
         "span": span.get("span"),
         "quantisation": {"sigma_bkg_e": quant},
         "recomputed": {
@@ -648,10 +835,16 @@ def build_index(
             "min_moon_sep_deg": float(c.survey.min_moon_sep),
             "moon_altaz": "Moon unit vector (north, east, up) at mid-ratchet, in ratchets.npz",
         },
+        "ota_recorded": (
+            "ratchets.npz ota_recorded: per ratchet, np.packbits of one flag per layout.npz OTA row, set when the "
+            "OTA has at least one pair row in the ratchet"
+        ),
         "depth": {
             "file": "depth.parquet",
             "row_groups": depth_groups,
-            "limmag": f"{dp.NSIGMA:g}-sigma depth, median over the tile's owned minipixes covered in the period",
+            "nsigma": nsigma,
+            "ivar_convention": manifest.get("ivar_convention"),
+            "limmag": f"{nsigma:g}-sigma depth, median over the tile's owned minipixes covered in the period",
             "counts": "n_slots_60, n_slots_1 and n_frames sum over the tile's (tile, OTA) pairs",
         },
         "n_ratchets": len(files),
@@ -659,7 +852,7 @@ def build_index(
         "limit_ratchets": limit_ratchets,
         "tanseg_range": None if tanseg_range is None else [int(v) for v in tanseg_range],
         "n_pair_rows": int(tile_n.sum()),
-        "n_partial_rows": int(cz["n_partial"].sum()),
+        "n_partial_rows": int(sum(int(s["n_partial"]) for s in summaries)),
         "n_tiles": int(len(tile_tid)),
         "n_shards": int(n_shards),
         "pairs_bytes": int(size),
@@ -788,7 +981,7 @@ def write_manifest(index_dir: str) -> dict:
         for n in sorted(names):
             p = os.path.join(root, n)
             rel = os.path.relpath(p, index_dir)
-            if rel == "manifest.json" or n.endswith(".tmp"):
+            if rel == "manifest.json" or n.endswith((".tmp", ".tmp.npz")):
                 continue
             h = hashlib.sha256()
             with open(p, "rb") as f:
@@ -870,7 +1063,11 @@ def _run_census(pool, files: list[str], universe: np.ndarray, check_every: int) 
     check_bits = check_bad = 0
     tel_band = set()
     check = [(i % check_every == 0) or (i == n - 1) for i in range(n)]
-    for i, (s, R, Rm, u, cnt, npart, chk, tb, nr) in enumerate(pool.imap(_census, zip(files, check), chunksize=16)):
+    recorded = []
+    for i, (s, R, Rm, u, cnt, npart, chk, tb, nr, rec) in enumerate(
+        pool.imap(_census, zip(files, check), chunksize=16)
+    ):
+        recorded.append(rec)
         for k in RATCHET_KEYS:
             scal[k].append(s[k])
         rot[i], rot_mid[i] = R, Rm
@@ -902,11 +1099,27 @@ def _run_census(pool, files: list[str], universe: np.ndarray, check_every: int) 
         check_bits=np.int64(check_bits),
         check_bad=np.int64(check_bad),
         tel_band=tel_band,
+        ota_recorded=np.stack(recorded),
     )
     return out
 
 
-def _run_pass(pool, files, p, n_pass, shards, plan, tile_tid, tile_n, sorted_dir) -> None:
+def bounded_imap(pool, fn, items, window: int):
+    """``pool.imap(fn, items)`` with at most ``window`` tasks submitted and not yet consumed.
+
+    ``Pool.imap`` submits every task at once, so results the caller has not taken yet pile up in memory.
+    """
+    pending = deque()
+    for item in items:
+        pending.append(pool.apply_async(fn, (item,)))
+        if len(pending) >= window:
+            yield pending.popleft().get()
+    while pending:
+        yield pending.popleft().get()
+
+
+def _run_pass(pool, files, p, n_pass, shards, plan, tile_tid, tile_n, sorted_dir, window: int = 16) -> None:
+    """Run one sort pass. It holds the pass's rows (30 B each) plus at most ``window`` ratchets' extracted rows."""
     t0 = time.time()
     in_pass = np.isin(plan["shard"], shards)
     tids = tile_tid[in_pass]
@@ -919,7 +1132,7 @@ def _run_pass(pool, files, p, n_pass, shards, plan, tile_tid, tile_n, sorted_dir
     # the pass needs no argsort or gathered copy.
     cursor = np.concatenate([[0], np.cumsum(counts)[:-1]]).astype(np.int64)
     end = cursor + counts
-    for i, res in enumerate(pool.imap(_extract, ((f, lo, hi) for f in files), chunksize=16)):
+    for i, res in enumerate(bounded_imap(pool, _extract, ((f, lo, hi) for f in files), window)):
         if res is not None:
             ti = np.searchsorted(tids, res["tanseg_id"])
             if np.any(ti >= len(tids)) or np.any(tids[np.minimum(ti, len(tids) - 1)] != res["tanseg_id"]):

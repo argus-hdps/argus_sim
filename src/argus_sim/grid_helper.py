@@ -360,7 +360,11 @@ def grid_pointing(  # noqa: PLR0913, PLR0915
     while len(ot) > n_telescopes:
         ot = ot[ot["alt_center"] > min_alt + n * 0.05]
         n += 1
-    log.info(f"Reduced to {len(ot)} pointings with max AOI {90 - (30 + n * 0.05)}.")
+    if n == 0:
+        log.info(f"{len(ot)} pointings, no altitude cut needed.")
+    else:
+        alt_cut = min_alt + (n - 1) * 0.05
+        log.info(f"Reduced to {len(ot)} pointings with altitude > {alt_cut:.2f} deg (max AOI {90 - alt_cut:.2f} deg).")
 
     boxes = MOC.from_boxes(
         lon=ot["ra_center"] * u.deg,

@@ -25,13 +25,15 @@ def ab(throughput):
     return ABPhot(collecting_area=collecting_area, throughput_loss=1.0, throughput=throughput)
 
 
-def test_sky_brightness_beta_brighter_than_v(obs):
-    """Under a moonlit sky (scattered sunlight, blue) the beta sky is brighter than V."""
-    t = atime.Time("2022-01-14T06:00:00", scale="utc")  # Moon at 64 deg altitude, 88% illuminated
-    v_mag, *_ = obs.sky_brightness_at(90, 90, t, band="V")
-    beta_mag, *_ = obs.sky_brightness_at(90, 90, t, band="beta")
-
-    assert beta_mag < v_mag
+def test_moonlit_sky_is_bluer_than_dark_sky(obs):
+    """Scattered moonlight is blue: beta - V is smaller under a bright Moon than on a dark night."""
+    moonlit = atime.Time("2022-01-14T06:00:00", scale="utc")  # Moon at 64 deg altitude, 88% illuminated
+    dark = atime.Time("2025-03-29T06:00:00", scale="utc")  # new moon
+    colour = [
+        float(np.squeeze(obs.sky_brightness_at(90, 90, t, band="beta")[0] - obs.sky_brightness_at(90, 90, t)[0]))
+        for t in (moonlit, dark)
+    ]
+    assert colour[0] < colour[1] - 0.3
 
 
 @pytest.mark.parametrize("band", ["beta", "rho"])
@@ -61,8 +63,42 @@ def test_sky_brightness_consistent_with_spectral_sky(obs, throughput, ab, band):
         comp["artif_s10"],
     )
 
-    expected_band_mag = v_mag - 2.5 * np.log10(band_e / v_e)
-    np.testing.assert_allclose(band_mag, expected_band_mag, atol=1e-6)
+    # The band's own AB zero point, integrated independently on the frequency grid: electrons of a flat
+    # f_nu = 3631 Jy source through the same optics x filter x QE response the sky electrons use.
+    import astropy.constants as const
+    import scipy.integrate as sint
+
+    nu = throughput.freq.to_value(u.Hz)
+    resp = np.flip(throughput.optics[band] * throughput.filt_wav[band] * throughput.qe_wav)
+    zp_e = (
+        ab.zp_ergs.value
+        * ab.collecting_area.to_value(u.cm**2)
+        * sint.trapezoid(resp / (const.h.cgs.value * nu), nu)
+    )
+    np.testing.assert_allclose(band_mag, -2.5 * np.log10(band_e / zp_e), atol=1e-6)
+    # the old conversion (V mag shifted by the band/V electron ratio) is off by the zero-point difference
+    assert not np.allclose(band_mag, v_mag - 2.5 * np.log10(band_e / v_e), atol=0.05)
+
+
+def test_band_ab_zero_point_round_trip(throughput, ab):
+    """mag_from_electrons inverts the AB zero point: a 20 mag/arcsec^2 flat-f_nu sky reads back as 20."""
+    sky = SpectralSky(throughput, ab, "beta")
+    assert np.isclose(sky.mag_from_electrons(sky.e_per_ab0 * 10 ** (-0.4 * 20.0)), 20.0)
+
+
+def test_pickering_airmass_below_horizon_is_nan():
+    """Below the horizon the airmass is undefined: NaN, deliberately and without a RuntimeWarning."""
+    import warnings
+
+    from argus_sim.observatory import pickering_airmass
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        x = pickering_airmass(np.array([-10.0, -0.1, 0.0, 30.0, 90.0, np.nan]))
+        assert np.isnan(pickering_airmass(-1.0))
+    assert np.isnan(x[[0, 1, 5]]).all()
+    np.testing.assert_allclose(x[2:5], [38.7494, 1.99315, 1.0], rtol=1e-4)
+    assert isinstance(pickering_airmass(45.0), float)
 
 
 class TestWeatherLookup:

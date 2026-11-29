@@ -255,6 +255,98 @@ def test_fast_exposures_counted_in_units_and_chunking_is_exact(layout):
         a.add(p, {0: w, 1: w}, n_epochs=100, fast=True)
 
 
+def test_mixed_cadence_depth_matches_the_hand_computed_snr(layout):
+    """One 60 s and one 1 s ratchet on one minipix: the limit is the flux whose summed SNR^2 is snr^2."""
+    from argus_sim.tanseg_coverage import fast_unit
+
+    eng = TansegCoverage(layout, backend="numpy", dec_range=(30.0, 31.0))
+    acc = MinipixAccumulator(eng, None, base_cadence_s=60.0, fast_cadence_s=1.0)
+    ota = np.flatnonzero(eng.ota_band == 0)[:1]
+    p = RatchetPairs(
+        full_row=np.array([3]),
+        full_ota=ota,
+        part_row=np.zeros(0, int),
+        part_ota=np.zeros(0, int),
+        part_mask=np.zeros((0, sh.N_MINIPIX), bool),
+        n_tiles_in_view=0,
+    )
+    T, s, B60, B1 = 0.5, 0.05, 200.0, 4.0  # throughput, sharpness, per-exposure background variance (e-^2)
+    w60, w1 = np.zeros(eng.n_tiles), np.zeros(eng.n_tiles)
+    w60[3], w1[3] = T**2 * s / B60, T**2 * s / B1
+    acc.add(p, {0: w60, 1: w60}, n_epochs=15)
+    acc.add(p, {0: w1, 1: w1}, n_epochs=15 * fast_unit(60.0, 1.0), fast=True)
+    # SNR^2 = F^2 [15 (60 T)^2 s / B60 + 900 (1 T)^2 s / B1] for an above-atmosphere rate F (e-/s)
+    snr, qe, zp = 5.0, 0.8, 1e10
+    F = snr / np.sqrt(15 * (60 * T) ** 2 * s / B60 + 900 * T**2 * s / B1)
+
+    class _AB:
+        def mag_from_photons(self, band, rate):
+            return -2.5 * np.log10(np.asarray(rate.value) / zp)
+
+    m = minipix_limmag(
+        acc.ivar[0, 3:4, :1], acc.nobs[0, 3:4, :1], acc.fast_units[0, 3:4, :1], _AB(), "beta", qe, snr, 60.0, 1.0
+    )
+    assert m[0, 0] == pytest.approx(-2.5 * np.log10(F / qe / zp), abs=1e-5)
+    # the old reading (count-weighted mean exposure time on unscaled sums) is off by a large margin here
+    old = minipix_limmag(
+        acc.ivar[0, 3:4, :1] * 0 + 15 * w60[3] + 900 * w1[3],
+        acc.nobs[0, 3:4, :1],
+        acc.fast_units[0, 3:4, :1],
+        _AB(),
+        "beta",
+        qe,
+        snr,
+        60.0,
+        1.0,
+        ivar_scaled=False,
+    )
+    assert abs(old[0, 0] - m[0, 0]) > 0.1
+
+
+def test_fast_unit_follows_the_cadences():
+    from argus_sim.tanseg_coverage import FAST_UNIT, fast_unit
+
+    assert fast_unit(60.0, 1.0) == FAST_UNIT == 60 and fast_unit(60.0, 2.0) == 30 and fast_unit(30.0, 30.0) == 1
+    for base, fast in ((60.0, 7.0), (1.0, 60.0)):
+        with pytest.raises(ValueError):
+            fast_unit(base, fast)
+
+
+def test_fast_unit_of_the_accumulator_is_the_cadence_ratio(layout):
+    eng = TansegCoverage(layout, backend="numpy", dec_range=(30.0, 31.0))
+    acc = MinipixAccumulator(eng, None, base_cadence_s=60.0, fast_cadence_s=2.0)
+    ota = np.flatnonzero(eng.ota_band == 0)[:1]
+    p = RatchetPairs(np.array([3]), ota, np.zeros(0, int), np.zeros(0, int), np.zeros((0, sh.N_MINIPIX), bool), 0)
+    w = np.zeros(eng.n_tiles)
+    w[3] = 1.0
+    acc.add(p, {0: w, 1: w}, n_epochs=13 * 30, fast=True)  # an odd n_dark: fine with the 30-exposure unit
+    assert (acc.fast_units[0, 3] == 13).all()
+    np.testing.assert_allclose(acc.ivar[0, 3], 13 * 30 * (2.0 / 60.0) ** 2, rtol=1e-6)
+
+
+def test_run_ivar_convention_reads_old_runs_the_old_way(monkeypatch):
+    import argus_sim.tanseg_coverage as tc
+
+    assert tc.run_ivar_convention({tc.IVAR_CONVENTION_KEY: tc.IVAR_CONVENTION, "fast_unit": 30}) == (True, 30)
+    warned = []
+    monkeypatch.setattr(tc.log, "warning", lambda msg, *a, **k: warned.append(msg))
+    assert tc.run_ivar_convention({}) == (False, 60)
+    assert warned and "biased" in warned[0]
+
+
+def test_rotation_and_engine_take_their_site_from_the_config(layout):
+    import copy
+
+    t = atime.Time("2026-06-15T06:00")
+    cfg = copy.deepcopy(c)
+    assert np.array_equal(icrs_to_array_rotation(t, 0.0, cfg), icrs_to_array_rotation(t, 0.0))
+    cfg.observatory.latitude = c.observatory.latitude - 20.0
+    assert not np.allclose(icrs_to_array_rotation(t, 0.0, cfg), icrs_to_array_rotation(t, 0.0))
+    a = TansegCoverage(layout, backend="numpy", config=cfg)
+    b = TansegCoverage(layout, backend="numpy")
+    assert a.tanseg_id.min() < b.tanseg_id.min() and a.config is cfg
+
+
 def test_worker_returns_full_system_throughput():
     import astropy.table as tbl
     import astropy.time as atime2

@@ -14,7 +14,7 @@ class NoiseBudget:
 
     def __init__(
         self,
-        read_noise: u.Quantity[u.electron] | None = 1.7 * u.electron,
+        read_noise: u.Quantity[u.electron] | None = None,
         dark_current: u.Quantity[u.electron / u.second] = 0.0022 * u.electron / u.second,
     ) -> None:
         """Initialize the NoiseBudget object.
@@ -22,13 +22,17 @@ class NoiseBudget:
         Parameters
         ----------
         read_noise : Optional[u.Quantity[u.electron]], optional
-            The read noise of the system in electrons. Default is 1.7 electrons; the survey and ForwardMC pass
-            ``telescope.readnoise`` instead.
+            The read noise of the system in electrons.  Default None: the run configuration's
+            ``telescope.readnoise``.
         dark_current : u.Quantity[u.electron / u.second], optional
             The dark current of the system in electrons per second. Default is
             0.0022 electrons per second.
 
         """
+        if read_noise is None:
+            from . import c as run_config
+
+            read_noise = run_config.telescope.readnoise * u.electron
         self.read_noise = read_noise
         self.dark_current = dark_current
 
@@ -212,7 +216,7 @@ class NoiseBudget:
             + ((read_noise.value**2 + dark_electrons.value + sky_electrons.value) / sharpness),
         )
 
-        # Single-frame noise breakdown; not divided by sqrt(coadd_n)
+        # Single-frame noise breakdown (one exposure of the coadd; ``noise`` is not divided by sqrt(coadd_n))
         noise_dict = {
             "above_atm_electrons": above_atm_electrons,
             "source_shot": np.sqrt(above_atm_electrons * signal_throughput),
@@ -222,7 +226,5 @@ class NoiseBudget:
             "noise": noise,
             "sharpness": sharpness,
         }
-
-        noise /= np.sqrt(coadd_n)
 
         return above_atm_electrons * u.electron, noise_dict

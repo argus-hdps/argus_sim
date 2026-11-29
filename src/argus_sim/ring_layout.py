@@ -288,7 +288,7 @@ def assign_filters(
     sx = 1.0 / cell_size
     x = zd * np.sin(az_rad)
 
-    col_int = (x * sx).astype(int)
+    col_int = np.floor(x * sx).astype(int)
     cam_table["filter"] = [options[c % n] for c in col_int]
     return cam_table
 

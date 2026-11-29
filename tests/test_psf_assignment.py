@@ -206,3 +206,24 @@ def test_two_d_lookup_is_linear_between_positions_and_nearest_outside():
     np.testing.assert_allclose(t.lookup([0] * 12, [0.0] * 12, xy[:, 0], xy[:, 1], [1.0] * 12), np.exp(L), rtol=1e-12)
     out = t.lookup([0], [0.0], [30.0], [20.0], [1.0])  # beyond the corner: the nearest position (21, 16)
     np.testing.assert_allclose(out, np.exp(L[2]), rtol=1e-12)
+
+
+def test_lookup_counts_rows_clamped_to_the_grids():
+    seeing = np.array([0.5, 1.0, 2.0])
+    blur = np.array([0.0, 0.5, 1.0])
+    t = OtaSharpness(
+        np.array([0]),
+        np.array([[0.0, 1.0]]),
+        np.full((1, 2, 2), np.nan),
+        np.log(np.full((1, 2, 3, 3, 3), 0.1)),
+        seeing,
+        "k",
+        blur,
+    )
+    n = 8
+    s = np.array([0.3, 1.0, 1.0, 3.0, 1.0, 1.0, 1.0, 1.0])  # two below/above the seeing grid
+    bm = np.array([0.2, 0.2, 1.5, 0.2, 0.2, 0.2, 0.2, 0.2])  # one beyond the blur grid
+    t.lookup(np.zeros(n, int), np.zeros(n), np.full(n, np.nan), np.full(n, np.nan), s, bm, np.zeros(n))
+    f = t.clip_fractions()
+    assert f["rows"] == n and f["seeing"] == pytest.approx(2 / n) and f["blur"] == pytest.approx(1 / n)
+    assert t._clip_warned

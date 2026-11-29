@@ -62,3 +62,34 @@ def test_collecting_area_scales_with_n_telescopes(n_telescopes):
 
 if __name__ == "__main__":
     pytest.main()
+
+
+def test_grid_hpx_table_averages_ra_and_az_on_the_circle():
+    """Samples either side of RA 0 in one HEALPix cell average to RA ~0, not ~180."""
+    import astropy.coordinates as crds
+    import astropy.table as tbl
+    import astropy_healpix as ahpx
+    import numpy as np
+
+    from argus_sim.observatory import Observatory
+
+    obs = Observatory()
+    time = atime.Time("2024-06-15T03:00:00", scale="utc")
+    hpx = ahpx.HEALPix(order="nested", nside=2**c.survey.sim_depth, frame="cirs")
+    # a cell whose centre sits on RA 0 straddles it
+    dec0 = next(
+        d
+        for d in np.arange(10.0, 40.0, 0.05)
+        if abs(hpx.healpix_to_lonlat(hpx.lonlat_to_healpix(0 * u.deg, d * u.deg))[0].deg) < 1e-9
+    )
+    dec0 = hpx.healpix_to_lonlat(hpx.lonlat_to_healpix(0 * u.deg, dec0 * u.deg))[1].deg
+    pts = crds.SkyCoord(ra=[359.999, 0.001] * u.deg, dec=[dec0, dec0] * u.deg, frame="cirs", obstime=time)
+    altaz = pts.transform_to(crds.AltAz(obstime=time, location=obs.el))
+    assert len(set(hpx.lonlat_to_healpix(pts.ra, pts.dec))) == 1
+    cp = CradlePointing.__new__(CradlePointing)
+    cp.__dict__.update(
+        filter_maps=None, observatory=obs, hpx=hpx, hpx_pointings=tbl.Table({"alt": altaz.alt.deg, "az": altaz.az.deg})
+    )
+    out = cp.to_hpx_table_at(time)
+    assert len(out) == 1
+    assert min(out["ra"][0], 360 - out["ra"][0]) < 0.01

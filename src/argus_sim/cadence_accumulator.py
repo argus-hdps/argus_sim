@@ -22,17 +22,21 @@ import healsparse as hsp
 import numpy as np
 import numpy.typing as npt
 
-from .provenance import git_state, write_provenance
+from .provenance import capture_start_state, write_provenance
 
 if TYPE_CHECKING:
     from .ab_system import ABPhot
 
 
+# inv_bkg_noise_sq_sum: sum of n T^2 / sigma_bkg^2.  inv_var_t2_sum: sum of n t^2 T^2 / sigma_bkg^2 (s^2), from
+# which the threshold rate is snr / sqrt(inv_var_t2_sum) / band_qe for any mix of exposure times.  Maps written
+# before inv_var_t2_sum existed are read with the count-weighted mean exposure time (biased where cadences mix).
 DEPTH_DTYPE = np.dtype(
     [
         ("inv_bkg_noise_sq_sum", np.float64),
         ("n_obs", np.int32),
         ("exptime_s", np.float64),
+        ("inv_var_t2_sum", np.float64),
     ]
 )
 
@@ -108,9 +112,11 @@ def _extract_signal_rate(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Extract pixels and detection-threshold photon rates from a depth map.
 
-    Shared computation for both limmag conversion functions: reads valid
-    pixels, inverts accumulated inverse-variance to coadd noise, and
-    converts the electron-level signal to a per-second photon rate.
+    Shared computation for both limmag conversion functions.  The rate is
+    snr / sqrt(sum n t^2 T^2 / sigma^2) / band_qe from ``inv_var_t2_sum``; pixels
+    without it (maps from before the field, or built by hand) use the old
+    snr / sqrt(inv_bkg_noise_sq_sum) / (exptime_s / n_obs) / band_qe, which is
+    biased where a pixel mixes exposure times.
 
     Returns
     -------
@@ -123,13 +129,27 @@ def _extract_signal_rate(
     """
     pixels = depth_map.valid_pixels
     vals = depth_map.get_values_pix(pixels)
+    qe = _qe_as_float(band_qe)
 
-    coadd_noise = 1.0 / np.sqrt(vals["inv_bkg_noise_sq_sum"])
-    signal_electrons = snr * coadd_noise
-    exptime_per_obs = vals["exptime_s"] / vals["n_obs"]
-    signal_photons_per_sec = signal_electrons / exptime_per_obs / _qe_as_float(band_qe)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        exptime_per_obs = vals["exptime_s"] / vals["n_obs"]
+        legacy = snr / np.sqrt(vals["inv_bkg_noise_sq_sum"]) / exptime_per_obs / qe
+        if "inv_var_t2_sum" not in (vals.dtype.names or ()):
+            _log().warning(
+                "Depth map without inv_var_t2_sum (written before it existed): read with the mean exposure time, "
+                "biased where a pixel mixes exposure times."
+            )
+            return pixels, legacy
+        t2 = vals["inv_var_t2_sum"]
+        signal_photons_per_sec = np.where(t2 > 0, snr / np.sqrt(np.where(t2 > 0, t2, 1.0)) / qe, legacy)
 
     return pixels, signal_photons_per_sec
+
+
+def _log():
+    from . import get_logger
+
+    return get_logger(__name__)
 
 
 def _qe_as_float(band_qe: float | u.Quantity) -> float:
@@ -246,11 +266,13 @@ def _accumulate_into_map(
     inv_bkg_noise_sq: np.ndarray,
     exptime_s: np.ndarray,
     counts: np.ndarray | None = None,
+    inv_var_t2: np.ndarray | None = None,
 ) -> None:
     """Add inverse-variance contributions to an existing depth map in place.
 
     For pixels already in the map the values are summed; for new pixels
-    the contributions are inserted directly.
+    the contributions are inserted directly.  ``inv_var_t2`` (sum of
+    n t^2 T^2 / sigma^2) defaults to zero.
     """
     if len(pixels) == 0:
         return
@@ -277,6 +299,9 @@ def _accumulate_into_map(
         existing["exptime_s"] + exptime_s,
         exptime_s,
     )
+    if inv_var_t2 is None:
+        inv_var_t2 = np.zeros(len(pixels))
+    vals["inv_var_t2_sum"] = np.where(existing_valid, existing["inv_var_t2_sum"] + inv_var_t2, inv_var_t2)
     hsmap.update_values_pix(pixels, vals)
 
 
@@ -292,6 +317,7 @@ class CadenceAccumulator:
         mjds: Dict[int, float] | None = None,
         band_zeropoints: Dict[str, Dict[str, float]] | None = None,
         config_fingerprint: str | None = None,
+        ratchet_len_min: float | None = None,
     ) -> None:
         """Initialize accumulator from a pre-built window registry.
 
@@ -314,6 +340,8 @@ class CadenceAccumulator:
         config_fingerprint : str, optional
             Opaque hash identifying the simulation configuration, stored
             in the manifest provenance block for reproducibility.
+        ratchet_len_min : float, optional
+            Ratchet length (minutes), recorded in ``provenance.json``.
 
         """
         self._registry = window_registry
@@ -323,6 +351,7 @@ class CadenceAccumulator:
         self._mjds = mjds or {}
         self._band_zeropoints = band_zeropoints or {}
         self._config_fingerprint = config_fingerprint
+        self._ratchet_len_min = ratchet_len_min
 
         # {level: {window_id: {band: HealSparseMap}}}
         self._maps: Dict[str, Dict[int, Dict[str, hsp.HealSparseMap]]] = {level: {} for level in cadence_levels}
@@ -466,18 +495,20 @@ class CadenceAccumulator:
             np.add.at(agg_inv, inverse, binv)
             np.add.at(agg_exp, inverse, bexp)
             np.add.at(agg_counts, inverse, 1)
+            agg_t2 = agg_inv * float(data["exptime_s"]) ** 2  # one exposure time per ratchet
 
             if n_epochs != 1:
                 agg_inv *= n_epochs
                 agg_exp *= n_epochs
                 agg_counts *= n_epochs
+                agg_t2 *= n_epochs
 
             for level in self._levels:
                 window_id = self._registry[level].get(ratchet_num)
                 if window_id is None:
                     continue
                 hsmap = self._get_or_create_map(level, window_id, band)
-                _accumulate_into_map(hsmap, unique_pix.astype(np.int64), agg_inv, agg_exp, agg_counts)
+                _accumulate_into_map(hsmap, unique_pix.astype(np.int64), agg_inv, agg_exp, agg_counts, agg_t2)
                 self._ingested[level].add(ratchet_num)
                 if mjd is not None:
                     self._window_mjds[level][window_id].append(mjd)
@@ -516,8 +547,10 @@ class CadenceAccumulator:
         provenance: Dict[str, Any] = {
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "zeropoint_assumptions": (
-                "Above-atmosphere AB photon rates; no atmospheric extinction applied (airmass=0 equivalent)"
+                "Zero points are above-atmosphere AB photon rates; extinction, optics and QE enter through the "
+                "signal_tp weights"
             ),
+            "depth_field": "inv_var_t2_sum: sum of n t^2 T^2 / sigma_bkg^2; limit snr / sqrt(it) / band_qe",
         }
         try:
             from . import __version__
@@ -525,7 +558,7 @@ class CadenceAccumulator:
             provenance["argus_sim_version"] = __version__
         except Exception:
             pass
-        git = git_state()
+        git = capture_start_state()
         if git["git_hash"] is not None:
             provenance["git_hash"] = git["git_hash_short"]
             provenance["git_hash_full"] = git["git_hash"]
@@ -533,7 +566,10 @@ class CadenceAccumulator:
         if self._config_fingerprint is not None:
             provenance["config_fingerprint"] = self._config_fingerprint
 
-        write_provenance(self._output_dir, "survey", {"config_fingerprint": self._config_fingerprint})
+        extra = {"config_fingerprint": self._config_fingerprint}
+        if self._ratchet_len_min is not None:
+            extra["ratchet_len"] = float(self._ratchet_len_min)
+        write_provenance(self._output_dir, "survey", extra)
 
         manifest: Dict[str, Any] = {
             "provenance": provenance,
