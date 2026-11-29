@@ -13,10 +13,13 @@ import numpy as np
 from scipy.interpolate import RegularGridInterpolator
 
 from . import c
-from .data.zodiacal_leinert1998 import ABS_BETA_DEG, ELONGATION_DEG, ZODIACAL_S10_FILLED
+from .data.zodiacal_leinert1998 import ABS_BETA_DEG, HELIO_LON_DEG, ZODIACAL_S10_FILLED
 from .ab_system import ABPhot
 from .spectral_sky import SpectralSky
 from .throughput import SystemThroughput
+
+# Local time at the site for calendar lookups (the weather and seeing tables are by local date): US Central, UTC-6.
+SITE_UTC_OFFSET_H = -6
 
 if TYPE_CHECKING:
     from .config import Config
@@ -116,7 +119,7 @@ def het_seeing_by_ratchet(times, nights, seed=None, table=None, tau_min: float =
         idx = np.nonzero(nights == n)[0]
         idx = idx[np.argsort(mjd[idx])]
         rng = np.random.default_rng([0 if seed is None else int(seed), 4049, int(n)])
-        month = (times[idx[0]] - 6 * u.hour).datetime.month  # local night (UTC-6), as the table's months
+        month = (times[idx[0]] + SITE_UTC_OFFSET_H * u.hour).datetime.month  # local night, as the table's months
         par = table[month]
         z = rng.normal()
         x = np.empty(len(idx))
@@ -190,6 +193,7 @@ def seasonal_seeing_params(epoch):
 # derives cloud-cover predictions from the Canadian Meteorological Centre's
 # numerical weather model. Annual-mean clear fraction 0.68; monthly means
 # range from 0.57 (Sep) to 0.75 (May).
+
 site_weather = {
     1: {
         1: 0.75,
@@ -268,8 +272,8 @@ def observable_weather(epoch, rng=None):
     if rng is None:
         rng = np.random.default_rng()
 
-    month = epoch.datetime.month
-    day = epoch.datetime.day
+    local = (epoch + SITE_UTC_OFFSET_H * u.hour).datetime  # local date of the evening; the table is by local date
+    month, day = local.month, local.day
 
     month_data = site_weather[month]
     k = np.array(sorted(month_data.keys()))
@@ -451,11 +455,10 @@ class Observatory:
         self._config = cfg
 
         self._zodiacal_interp = RegularGridInterpolator(
-            (ELONGATION_DEG, ABS_BETA_DEG),
+            (HELIO_LON_DEG, ABS_BETA_DEG),
             ZODIACAL_S10_FILLED,
             method="linear",
-            bounds_error=False,
-            fill_value=None,
+            bounds_error=True,
         )
 
     def _get_spectral_sky(self, band: str) -> SpectralSky:
@@ -583,8 +586,8 @@ class Observatory:
         # altitude; no extinction applied).
         airglow = (145.0 + 130.0 * (s_sun - 0.8) / 1.2) * airmass
 
-        # Zodiacal light: Leinert et al. (1998, A&AS 127, 1), Table 17:
-        # 2D interpolation over (helioecliptic longitude, |ecliptic latitude|).
+        # Zodiacal light: Leinert et al. (1998, A&AS 127, 1), Table 16 (S10 at 500 nm), linear in
+        # (lambda - lambda_sun, |beta|); the grid spans 0-180 x 0-90 deg, so nothing is extrapolated.
         abs_beta = np.abs(ecliptic_latitude.deg)
         zodiacal = self._zodiacal_interp(np.column_stack([helio_ecl_lon, abs_beta]))
 
@@ -595,9 +598,14 @@ class Observatory:
         # Lunar sky brightness model: Krisciunas & Schaefer (1991, PASP 103, 1033).
         # I*: illuminance of the Moon outside the atmosphere (K&S Eq. 9).
         moon_intensity = np.power(10.0, -0.4 * (3.84 + 0.026 * math.fabs(moon_phase) + 4e-9 * moon_phase**4))
-        # f(rho): scattering function vs angular distance rho (K&S Eq. 16,
-        # Rayleigh + Mie terms).
-        f_p = 10**5.36 * (1.06 + np.cos(moon_distance.radian) ** 2) + np.power(10.0, 6.15 - moon_distance.deg / 40.0)
+        # Opposition effect: within 7 deg of full the Moon is brighter than the phase law, by 1.35 - 0.05 |alpha|
+        # (Krisciunas & Schaefer 1991).
+        if math.fabs(moon_phase) < 7.0:
+            moon_intensity *= 1.35 - 0.05 * math.fabs(moon_phase)
+        # f(rho): scattering function vs angular distance rho (K&S Eq. 16), Rayleigh + Mie. The Mie term 10^(6.15 - rho/40) holds for rho >= 10 deg; closer to the Moon K&S use 6.2e7 / rho^2.
+        rho_deg = np.asarray(moon_distance.deg, np.float64)
+        mie = np.where(rho_deg < 10.0, 6.2e7 / np.maximum(rho_deg, 1e-3) ** 2, np.power(10.0, 6.15 - rho_deg / 40.0))
+        f_p = 10**5.36 * (1.06 + np.cos(moon_distance.radian) ** 2) + mie
         # X(z): airmass approximation for a scattering atmosphere (K&S Eq. 3).
         x_z = (1.0 - 0.96 * np.sin(np.radians(90.0 - alt_deg)) ** 2) ** -0.5
         x_zm = (1.0 - 0.96 * np.sin(np.radians(moon_zenith_distance)) ** 2) ** -0.5
