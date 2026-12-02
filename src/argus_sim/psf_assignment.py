@@ -321,7 +321,8 @@ def build_ota_sharpness(cfg, layout, seeings, phases, nproc: int | None = None) 
 
     Reuses the cache (``psf_sharpness_cache``, default ``<assignment>.sharpness.npz``) while the assignment, its
     files, the PSF sampling, the seeing grid and (with ``image_motion``) the blur grid are unchanged; otherwise
-    builds the tables on ``nproc`` processes (one job per distinct file and band) and rewrites the cache.  Call it before CUDA is initialised: it forks.
+    builds the tables on ``nproc`` processes (one job per distinct file and band) and rewrites the cache.
+    Call it before CUDA is initialised: it forks.
     """
     tel = cfg.telescope
     if tel.psf_model != "delivered":

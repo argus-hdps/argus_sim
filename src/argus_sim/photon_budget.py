@@ -177,7 +177,7 @@ class NoiseBudget:
             read_noise = self.read_noise
 
         sky_electrons = eskyflux * exptime
-        dark_electrons = dark_current * exptime  # dark current in e-/px/s
+        dark_electrons = dark_current * exptime  # dark electrons per pixel per exposure
 
         # Derivation: CCD equation SNR = S / sqrt(S + B/s) where
         #   S = detected source electrons = F * t * eta  (F = above-atm flux,

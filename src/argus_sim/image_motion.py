@@ -26,11 +26,11 @@ from ``mount_seed`` and held for the survey:
 
 The ``optimal`` tracking rate is fitted per mount, to that mount's OTA centres with its own errors.
 
-The covariances of the three terms add.  :meth:`ImageMotion.sigmas` returns the major and minor axes (arcsec RMS) of the sum, which
-the per-OTA sharpness tables are tabulated over (psf_assignment), averaged over the kernel's orientation on the
-sensor: the build errors of each unit point in random directions, so the orientation of the blur relative to the
-PSF's asymmetries is marginalised, while its size follows the sky position.  Each term is replaced by a Gaussian of
-the same covariance, which is accurate while the blur is small next to the seeing-convolved PSF.
+The covariances of the three terms add.  :meth:`ImageMotion.sigmas` returns the major and minor axes (arcsec RMS) of
+the sum, which the per-OTA sharpness tables are tabulated over (psf_assignment), averaged over the kernel's
+orientation on the sensor: the build errors of each unit point in random directions, so the orientation of the blur
+relative to the PSF's asymmetries is marginalised, while its size follows the sky position.  Each term is replaced by
+a Gaussian of the same covariance, which is accurate while the blur is small next to the seeing-convolved PSF.
 """
 
 from __future__ import annotations
@@ -209,7 +209,7 @@ class MountErrors:
         return -self.flex_edge_arcsec[self.ota_mount[ota]] * self.ota_u[ota] / self.track_s
 
     def manifest(self) -> dict:
-        """Return the draws."""
+        """Per-mount polar tilt and flexure draws, for the run manifest."""
         return dict(
             polar_tilt_arcsec=(np.degrees(np.linalg.norm(self.eps_xy, axis=-1)) * 3600).round(3).tolist(),
             polar_tilt_pa_deg=np.degrees(np.arctan2(self.eps_xy[:, 1], self.eps_xy[:, 0])).round(2).tolist(),
@@ -336,7 +336,7 @@ class ImageMotion:
         )
 
     def manifest(self) -> dict:
-        """Return what a run records."""
+        """Model settings and mount draws, for the run manifest."""
         return dict(
             tracking_rate_deg_per_s=self.omega_deg_per_s,
             tracking_rate_over_sidereal=self.omega_deg_per_s / SIDEREAL_DEG_PER_S,

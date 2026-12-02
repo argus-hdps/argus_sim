@@ -274,8 +274,8 @@ def fast_unit(base_cadence_s: float, fast_cadence_s: float) -> int:
 def run_ivar_convention(manifest: dict) -> tuple[bool, int]:
     """(ivar scaled by (t / t_base)^2, fast unit) of a run from its exact_manifest.
 
-    A run without the convention key (version 1, before the fix) is read the old way, with a warning: its depth is
-    biased wherever a minipix mixes base- and fast-cadence exposures.
+    A run without the convention key (version 1) is read with the count-weighted mean exposure time, with a
+    warning: its depth is biased wherever a minipix mixes base- and fast-cadence exposures.
     """
     conv = manifest.get(IVAR_CONVENTION_KEY)
     unit = int(manifest.get("fast_unit", FAST_UNIT))
@@ -292,7 +292,7 @@ def signal_rate(iv, n_base, n_fast, snr, band_qe, base_s, fast_s, scaled: bool =
     """Threshold photon rate (above the atmosphere, photons/s) from the ivar sum and the exposure counts.
 
     With ``scaled`` (convention version 2) it is snr / (t_base sqrt(ivar)) / band_qe.  Unscaled (version 1) sums are
-    read the old way, dividing by the count-weighted mean exposure time.  Inputs are the valid entries only.
+    divided by the count-weighted mean exposure time.  Inputs are the valid entries only.
     """
     if scaled:
         return snr / xp.sqrt(iv) / base_s / band_qe
@@ -529,8 +529,8 @@ def minipix_limmag(
     With ``ivar_scaled`` (:data:`IVAR_CONVENTION` version 2) the threshold flux, above the atmosphere and
     electron-equivalent, is snr / (t_base sqrt(ivar)) with t_base = ``exptime_s``; it is divided by the QE and
     converted against the AB zero point (as cadence_accumulator.limmag_from_map, with the throughput in the weights).
-    Unscaled (version 1) sums are read the old way, with the count-weighted mean exposure time (biased where a
-    minipix mixes cadences; see :func:`run_ivar_convention`).
+    Unscaled (version 1) sums use the count-weighted mean exposure time (biased where a minipix mixes cadences;
+    see :func:`run_ivar_convention`).
     """
     from .cadence_accumulator import _qe_as_float
 

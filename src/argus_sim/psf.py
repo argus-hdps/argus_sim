@@ -120,8 +120,9 @@ class GaussianPSF:
         return_fwhm : bool, optional
             If True, also return the delivered half-flux diameter (arcsec). Default True.
         **kwargs
-            Ignored. Accepts ``band``, ``rng``, and ``return_optical_hfd``
-            for interface compatibility with DeliveredPSF.
+            Accepts ``band``, ``rng`` and ``return_optical_hfd`` for interface compatibility with
+            DeliveredPSF.  ``band`` and ``rng`` are ignored; ``return_optical_hfd`` also returns the
+            optical half-flux diameter.
 
         Returns
         -------

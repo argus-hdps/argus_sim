@@ -114,7 +114,7 @@ def _extract_signal_rate(
 
     Shared computation for both limmag conversion functions.  The rate is
     snr / sqrt(sum n t^2 T^2 / sigma^2) / band_qe from ``inv_var_t2_sum``; pixels
-    without it (maps from before the field, or built by hand) use the old
+    without it (older maps, or maps built by hand) use
     snr / sqrt(inv_bkg_noise_sq_sum) / (exptime_s / n_obs) / band_qe, which is
     biased where a pixel mixes exposure times.
 

@@ -77,8 +77,8 @@ class SurveyRun:
         self._n_frames = np.rint(SLOT_S / np.asarray(r["exptime_s"])).astype(np.int64)
         if np.any(np.abs(n_slots - self._n_slots) > 1e-9) or np.any(self._n_frames * r["exptime_s"] != SLOT_S):
             raise ValueError("A ratchet's exposures do not fill whole 60-s slots.")
-        # mjd_first is the mid-time of the first dark 60-s base-cadence window (coverage_exact.Schedule.exposures),
-        # also for 1-s ratchets
+        # mjd_first is the mid-time of the first dark base-cadence window (coverage_exact.Schedule.exposures),
+        # also for fast-cadence ratchets
         self._slot0 = np.asarray(r["mjd_first"], np.float64) - 0.5 * SLOT_S / DAY_S
         lay = self.store.load_npz("layout.npz")
         self.geometry = g.Geometry(**{k: lay[k] for k in ("tel_id", "subarray", "C", "et", "er", "tl", "ts")})

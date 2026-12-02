@@ -60,7 +60,7 @@ OZONE_FILE = "atm_o3_xsec_serdyuchenko_223K.txt"
 O2_FILE = "atm_o2_tau_mcdonald.txt"
 H2O_FILE = "atm_h2o_kdist_mcdonald.txt"
 
-# Output grid: the existing profiles' grid, 300.0-1150.0 nm in 0.1 nm steps (vacuum)
+# Output grid: the bundled profiles' grid, 300.0-1150.0 nm in 0.1 nm steps (vacuum)
 GRID_NM = np.round(np.arange(3000, 11501) / 10.0, 1)
 BIN_NM = 0.1
 

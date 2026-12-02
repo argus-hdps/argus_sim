@@ -79,7 +79,7 @@ site_seeing = {
 }
 
 
-# Monthly seeing from the HET DIMM, 2004-01 to 2026-09 (all_het_dimm_asof_20260904, the ``fwhm35`` column, 1.82 M
+# Monthly seeing from the HET DIMM, 2004-01 to 2026-09 (HET DIMM archive as of 2026-09-04, the ``fwhm35`` column, 1.82 M
 # samples at ~1 min with 0.2 < FWHM < 5 arcsec; 4,683 nights).  Statistics are of 15-min block medians (blocks with at
 # least 5 samples), month of the local night: ``median`` the median FWHM, ``sigma_night`` the spread of ln FWHM between
 # nightly means (nights with at least 8 blocks), ``sigma_within`` the spread of ln FWHM about the night's mean.  The
@@ -602,7 +602,8 @@ class Observatory:
         # (Krisciunas & Schaefer 1991).
         if math.fabs(moon_phase) < 7.0:
             moon_intensity *= 1.35 - 0.05 * math.fabs(moon_phase)
-        # f(rho): scattering function vs angular distance rho (K&S Eq. 16), Rayleigh + Mie. The Mie term 10^(6.15 - rho/40) holds for rho >= 10 deg; closer to the Moon K&S use 6.2e7 / rho^2.
+        # f(rho): scattering function vs angular distance rho (K&S Eq. 16), Rayleigh + Mie.
+        # The Mie term 10^(6.15 - rho/40) holds for rho >= 10 deg; closer to the Moon K&S use 6.2e7 / rho^2.
         rho_deg = np.asarray(moon_distance.deg, np.float64)
         mie = np.where(rho_deg < 10.0, 6.2e7 / np.maximum(rho_deg, 1e-3) ** 2, np.power(10.0, 6.15 - rho_deg / 40.0))
         f_p = 10**5.36 * (1.06 + np.cos(moon_distance.radian) ** 2) + mie

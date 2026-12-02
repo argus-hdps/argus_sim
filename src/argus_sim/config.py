@@ -75,7 +75,7 @@ class Observatory:
     seeing_tau_min: float = 60.0
     # Wavelength of the seeing values (nm): each band's FWHM is scaled by (lambda_eff / ref)^-0.2.  None: no scaling.
     seeing_ref_wavelength_nm: Optional[float] = None
-    # Enclosure + window seeing (Law 2026-04-01, 7 C setpoint): CSV with ``percentile`` and ``combined_arcsec``.  Drawn
+    # Enclosure + window seeing (modelled at a 7 C enclosure setpoint): CSV with ``percentile`` and ``combined_arcsec``.  Drawn
     # per ratchet, capped at enclosure_seeing_clip_arcsec, and added to the zenith site seeing as a 5/3-power sum
     # (folded in at the zenith, so the airmass term scales it too: slightly conservative).  Needs seeing_model "het".
     enclosure_seeing_path: Optional[str] = None
