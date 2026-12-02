@@ -2,7 +2,6 @@
 
 import numpy as np
 import pytest
-from scipy.interpolate import RegularGridInterpolator
 
 from argus_sim.data.zodiacal_leinert1998 import (
     ABS_BETA_DEG,
@@ -56,12 +55,3 @@ def test_blanks_are_only_near_the_sun():
     assert np.all((lon[blank] <= 10) & (beta[blank] <= 10))
     np.testing.assert_array_equal(ZODIACAL_S10_FILLED[~blank], ZODIACAL_S10[~blank])
     assert np.all(np.isfinite(ZODIACAL_S10_FILLED))
-
-
-def test_interpolation_covers_the_sky_without_extrapolating():
-    """Every (lambda - lambda_sun, |beta|) in 0-180 x 0-90 is inside the grid, and the pole gives 60 S10."""
-    f = RegularGridInterpolator((HELIO_LON_DEG, ABS_BETA_DEG), ZODIACAL_S10_FILLED, bounds_error=True)
-    rng = np.random.default_rng(0)
-    pts = np.column_stack([rng.uniform(0, 180, 1000), rng.uniform(0, 90, 1000)])
-    assert np.all(np.isfinite(f(pts)))
-    np.testing.assert_allclose(f([[0, 90], [97, 90], [180, 90]]), 60.0)

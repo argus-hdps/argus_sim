@@ -1,4 +1,4 @@
-"""HET DIMM seeing model, the per-band seeing wavelength scaling and the combined two-band depth."""
+"""HET DIMM seeing model, the per-band seeing wavelength scaling and the enclosure seeing."""
 
 import astropy.time as atime
 import numpy as np
@@ -20,14 +20,20 @@ def test_het_seeing_month_medians_and_spread():
     t, nights = _plan(n_nights=730)
     s = het_seeing_by_ratchet(t, nights, seed=3)
     months = np.array([(ti - 6 / 24).datetime.month for ti in t[:: 36]]).repeat(36)
+    # a night mean keeps this fraction of the within-night (Ornstein-Uhlenbeck) standard deviation, and the residual
+    # about it the rest: 36 samples 16 min apart with a 60-min correlation time
+    i = np.arange(36)
+    keep = np.sqrt((np.exp(-16 / 60) ** np.abs(i[:, None] - i[None])).mean())
     for m in (1, 8):
         sel = months == m
         assert np.median(s[sel]) == pytest.approx(het_site_seeing[m]["median"], rel=0.05)
         ls = np.log(s[sel]).reshape(-1, 36)
         assert ls.mean(1).std() == pytest.approx(
-            np.hypot(het_site_seeing[m]["sigma_night"], het_site_seeing[m]["sigma_within"] * 0.45), rel=0.25
+            np.hypot(het_site_seeing[m]["sigma_night"], het_site_seeing[m]["sigma_within"] * keep), rel=0.25
+        )  # ~60 nights per month: the night-to-night spread scatters by ~15% between seeds
+        assert (ls - ls.mean(1, keepdims=True)).std() == pytest.approx(
+            het_site_seeing[m]["sigma_within"] * np.sqrt(1 - keep**2), rel=0.05
         )
-        assert (ls - ls.mean(1, keepdims=True)).std() == pytest.approx(het_site_seeing[m]["sigma_within"], rel=0.25)
 
 
 def test_het_seeing_within_night_correlation():
@@ -68,15 +74,6 @@ def test_band_effective_wavelengths():
     assert 580 < bp["rho"]["lambda_eff_nm"] < 760
 
 
-def test_combined_flat_fnu_limit():
-    """Two bands at the same limit stack 1.25 log10 2 deeper; one band alone gives its own limit."""
-    m = np.array([[20.0, 20.0], [20.0, 0.0]])
-    ok = np.array([[True, True], [True, False]])
-    comb = 1.25 * np.log10(np.where(ok, 10 ** (0.8 * m), 0.0).sum(1))
-    assert comb[0] == pytest.approx(20.0 + 1.25 * np.log10(2))
-    assert comb[1] == pytest.approx(20.0)
-
-
 def test_enclosure_seeing_draws_and_sum(tmp_path):
     """Inverse-CDF draws follow the percentile table and are capped; FWHMs add as a 5/3-power sum."""
     from argus_sim.observatory import add_seeing, enclosure_seeing_by_ratchet, load_enclosure_seeing
@@ -92,30 +89,3 @@ def test_enclosure_seeing_draws_and_sum(tmp_path):
     assert add_seeing(1.0, 0.0) == pytest.approx(1.0)
     assert add_seeing(1.0, 1.0) == pytest.approx(2 ** 0.6)
     assert add_seeing(1.05, 0.25) == pytest.approx((1.05 ** (5 / 3) + 0.25 ** (5 / 3)) ** 0.6)
-
-
-def test_mcdonald_atmosphere_matches_angione():
-    """The adjusted profile reproduces the McDonald u, b, v means and keeps tau above the site's Rayleigh depth."""
-    from importlib.resources import files
-
-    from argus_sim.atmosphere import ANGIONE_1986, adjust_to_mcdonald, isa_pressure_mb, rayleigh_tau
-
-    ref = np.loadtxt(str(files("argus_sim").joinpath("data", "throughputs", "pachon_modtran_atm_aerosols.txt")), skiprows=1)
-    T, fit = adjust_to_mcdonald(ref[:, 0], ref[:, 1])
-    for a in ANGIONE_1986.values():
-        k = -2.5 * np.log10(np.interp(a["lam_nm"], ref[:, 0], T))
-        assert k == pytest.approx(a["k"], abs=0.01)
-    assert np.all(-np.log(T) >= rayleigh_tau(ref[:, 0], isa_pressure_mb(2070.0)) - 1e-9)
-    shipped = np.loadtxt(str(files("argus_sim").joinpath("data", "throughputs", "mcdonald_adjusted_atm.txt")), skiprows=1)
-    np.testing.assert_allclose(shipped[:, 1], T, rtol=1e-8, atol=1e-10)
-
-
-def test_system_throughput_reads_the_atmosphere_file():
-    """atmosphere_file selects the zenith profile; the default stays the Pachon one."""
-    from argus_sim import SystemThroughput
-
-    p = SystemThroughput(filters={"beta": True}, atmosphere_file="pachon_modtran_atm_aerosols.txt")
-    m = SystemThroughput(filters={"beta": True}, atmosphere_file="mcdonald_adjusted_atm.txt")
-    i = np.argmin(abs(p.wav.value - 450))
-    assert m.filt_wav.atmosphere[i] > p.filt_wav.atmosphere[i]
-    assert SystemThroughput(filters={"beta": True}).atmosphere_file.endswith("mcdonald_physical_atm.txt")

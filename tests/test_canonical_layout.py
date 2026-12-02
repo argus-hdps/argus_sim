@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from argus_sim import c
-from argus_sim.ring_layout import DEFAULT_LAYOUT, load_ring_layout, ring_pointing
+from argus_sim.ring_layout import DEFAULT_LAYOUT, LAYOUTS, load_ring_layout, ring_pointing
 
 
 @pytest.fixture(scope="module")
@@ -65,7 +65,7 @@ def _cradle(layout, options):
 def test_default_uses_its_band_table():
     cp = _cradle(None, ["beta", "rho", "beta", "rho"])
     f = np.asarray(cp.cam_pointings["filter"])
-    assert cp.band_assignment == "table:A170r_1200_bands_alt5_2026-11-06.csv"
+    assert cp.band_assignment == f"table:{LAYOUTS['A170r_1200'].band_table}"
     assert ((f == "beta").sum(), (f == "rho").sum()) == (600, 600)
 
 
@@ -89,7 +89,7 @@ def test_provenance_names_band_assignment():
     old = list(c.filter_strategy.options)
     try:
         c.filter_strategy.options = ["beta", "rho", "beta", "rho"]
-        assert layout_state()["band_assignment"] == "table:A170r_1200_bands_alt5_2026-11-06.csv"
+        assert layout_state()["band_assignment"] == f"table:{LAYOUTS['A170r_1200'].band_table}"
         c.filter_strategy.options = ["beta", "beta", "rho"]
         assert layout_state()["band_assignment"] == "strips"
     finally:

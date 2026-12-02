@@ -60,9 +60,6 @@ def test_collecting_area_scales_with_n_telescopes(n_telescopes):
     assert cradle.collecting_area.value == pytest.approx(expected.value, rel=1e-10)
 
 
-if __name__ == "__main__":
-    pytest.main()
-
 
 def test_grid_hpx_table_averages_ra_and_az_on_the_circle():
     """Samples either side of RA 0 in one HEALPix cell average to RA ~0, not ~180."""

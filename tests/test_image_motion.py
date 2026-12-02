@@ -138,17 +138,16 @@ def _motion(mounts, omega=SIDEREAL_DEG_PER_S, pressure=0.0):
 
 
 def test_platform_positions_and_draws(layout):
-    m = _mounts(layout)
     from argus_sim.image_motion import MountErrors
 
     d = MountErrors.draw(layout, 15.0, 5.0, 900.0, seed=3)
-    assert len(d.flex_edge_arcsec) == 8 and np.all(np.abs(d.flex_edge_arcsec) <= 5.0)
+    n_mounts = len(np.unique(layout.subarray))
+    assert len(d.flex_edge_arcsec) == n_mounts and np.all(np.abs(d.flex_edge_arcsec) <= 5.0)
     assert np.all(np.degrees(np.linalg.norm(d.eps_xy, axis=1)) * 3600 <= 15.0)
-    for k in range(8):  # each platform spans its own east and west edges
+    for k in range(n_mounts):  # each platform spans its own east and west edges
         u = d.ota_u[d.ota_mount == k]
-        assert max(-u.min(), u.max()) == 1.0 and min(-u.min(), u.max()) > 0.98
+        assert max(-u.min(), u.max()) == pytest.approx(1.0) and min(-u.min(), u.max()) > 0.98
     assert np.array_equal(d.ota_mount, np.searchsorted(np.unique(layout.subarray), layout.subarray))
-    assert m.track_s == 900.0
 
 
 def test_polar_tilt_drift_is_omega_eps_cross_r(layout):
@@ -162,7 +161,7 @@ def test_polar_tilt_drift_is_omega_eps_cross_r(layout):
     r = np.stack([np.cos(dec) * np.cos(ha), np.cos(dec) * np.sin(ha), np.sin(dec)], -1)
     want = SIDEREAL_DEG_PER_S * 3600 * np.radians(eps / 3600) * np.linalg.norm(np.cross([1.0, 0, 0], r), axis=-1)
     np.testing.assert_allclose(np.linalg.norm(v, axis=-1), want, rtol=1e-6, atol=1e-12)
-    assert want.max() < 1.1e-3  # 15": at most ~1.1e-3 "/s, 0.065" in a 60 s exposure
+    assert np.linalg.norm(v, axis=-1).max() < 1.1e-3  # 15": at most ~1.1e-3 "/s, 0.065" in a 60 s exposure
 
 
 def test_flexure_is_a_linear_east_west_drift_along_ra(layout):

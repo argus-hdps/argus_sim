@@ -23,10 +23,11 @@ def test_table_is_linear_in_angle_and_flat_beyond_its_ends(table):
         relative_illumination_at(table, "V", [0.0])
 
 
-def test_bad_values_are_refused(tmp_path):
-    """A zero illumination is refused."""
+@pytest.mark.parametrize("v", ["0.0", "-0.1", "1.6", "nan"])
+def test_bad_values_are_refused(tmp_path, v):
+    """Illuminations outside (0, 1.5] are refused."""
     p = tmp_path / "bad.csv"
-    p.write_text("band,theta_deg,rel_illum\nbeta,0.0,0.0\n")
+    p.write_text(f"band,theta_deg,rel_illum\nbeta,0.0,{v}\n")
     with pytest.raises(ValueError):
         load_relative_illumination(str(p))
 

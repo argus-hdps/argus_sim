@@ -152,4 +152,6 @@ def test_adopted_layout_takes_its_bands_from_the_table_not_the_strip_rule(monkey
 
     monkeypatch.setattr(ring_layout, "assign_filters", boom)
     lay = Layout.from_config("A170r_1200", ["beta", "rho", "beta", "rho"])
-    assert len(lay.band) == 1200
+    table = ring_layout.load_band_table(ring_layout.load_ring_layout("A170r_1200").meta["band_table"])
+    want = ["beta" if table[int(t)] == "b" else "rho" for t in lay.tel_id]  # b: the cycle's first band
+    assert list(lay.band) == want

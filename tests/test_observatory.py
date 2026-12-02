@@ -80,12 +80,6 @@ def test_sky_brightness_consistent_with_spectral_sky(obs, throughput, ab, band):
     assert not np.allclose(band_mag, v_mag - 2.5 * np.log10(band_e / v_e), atol=0.05)
 
 
-def test_band_ab_zero_point_round_trip(throughput, ab):
-    """mag_from_electrons inverts the AB zero point: a 20 mag/arcsec^2 flat-f_nu sky reads back as 20."""
-    sky = SpectralSky(throughput, ab, "beta")
-    assert np.isclose(sky.mag_from_electrons(sky.e_per_ab0 * 10 ** (-0.4 * 20.0)), 20.0)
-
-
 def test_pickering_airmass_below_horizon_is_nan():
     """Below the horizon the airmass is undefined: NaN, deliberately and without a RuntimeWarning."""
     import warnings

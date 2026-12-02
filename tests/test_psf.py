@@ -4,8 +4,11 @@ import astropy.units as u
 import numpy as np
 import pytest
 
-from argus_sim.config import DEFAULT_PSF_FITS
+from argus_sim.config import DEFAULT_PSF_FITS, TelescopeUnit
 from argus_sim.psf import DeliveredPSF, GaussianPSF, _half_flux_diameter, _match_ee50, gaus2d
+
+_TEL = TelescopeUnit()
+PLATE_SCALE, PIXEL_SIZE = _TEL.plate_scale, _TEL.pixel_size  # arcsec / pixel, um
 
 
 def test_gaus2d():
@@ -156,7 +159,7 @@ class TestDeliveredPSF:
         prof = {"g": (np.array([0.0, 2.0]), np.array([10.0, 12.0]))}
         with pytest.raises(ValueError, match="EE50 profile bands"):
             DeliveredPSF(
-                fits_path=DEFAULT_PSF_FITS, plate_scale=1.007, pixel_size=3.76, stamp_size=28, ee50_profile=prof
+                fits_path=DEFAULT_PSF_FITS, plate_scale=PLATE_SCALE, pixel_size=PIXEL_SIZE, stamp_size=28, ee50_profile=prof
             )
 
     def test_pixel_phase_shifts_centroid(self):
@@ -209,8 +212,8 @@ class TestDeliveredPSF:
 
 def test_stamp_flux_capture_good_seeing():
     """In good seeing the 28x28 stamp captures >99% of the binned PSF flux at every tabulated field angle."""
-    delivered = DeliveredPSF(fits_path=DEFAULT_PSF_FITS, plate_scale=1.007, pixel_size=3.76, stamp_size=28)
-    wide = DeliveredPSF(fits_path=DEFAULT_PSF_FITS, plate_scale=1.007, pixel_size=3.76, stamp_size=29)
+    delivered = DeliveredPSF(fits_path=DEFAULT_PSF_FITS, plate_scale=PLATE_SCALE, pixel_size=PIXEL_SIZE, stamp_size=28)
+    wide = DeliveredPSF(fits_path=DEFAULT_PSF_FITS, plate_scale=PLATE_SCALE, pixel_size=PIXEL_SIZE, stamp_size=29)
     for band in ("beta", "rho"):
         for angle in delivered.field_angles(band):
             # the 29-pixel stamp is the whole binned array
@@ -422,9 +425,6 @@ class TestElongatePSF:
         )
 
 
-if __name__ == "__main__":
-    pytest.main()
-
 
 @pytest.mark.parametrize("res", [0.01, 0.02, 0.1])
 def test_gaussian_stamp_bins_exactly_at_any_resolution(res):
@@ -441,8 +441,8 @@ def test_gaussian_stamp_bins_exactly_at_any_resolution(res):
 def test_delivered_psf_rejects_a_stamp_larger_than_the_binned_image():
     """The packaged table (58 samples at OVERSAMP 2) bins to 29 px at phase 0 and 28 px at phase 0.5."""
     with pytest.raises(ValueError, match="smaller than stamp_size 30"):
-        DeliveredPSF(fits_path=DEFAULT_PSF_FITS, plate_scale=1.007, pixel_size=3.76, stamp_size=30)
-    psf = DeliveredPSF(fits_path=DEFAULT_PSF_FITS, plate_scale=1.007, pixel_size=3.76, stamp_size=29)
+        DeliveredPSF(fits_path=DEFAULT_PSF_FITS, plate_scale=PLATE_SCALE, pixel_size=PIXEL_SIZE, stamp_size=30)
+    psf = DeliveredPSF(fits_path=DEFAULT_PSF_FITS, plate_scale=PLATE_SCALE, pixel_size=PIXEL_SIZE, stamp_size=29)
     assert psf.with_seeing(1.0, band="beta", field_angle_deg=0.0, pixel_phase=(0, 0))[0].shape == (29, 29)
     with pytest.raises(ValueError, match="smaller than stamp_size 29"):
         psf.with_seeing(1.0, band="beta", field_angle_deg=0.0, pixel_phase=(0.5, 0.5))
@@ -451,7 +451,7 @@ def test_delivered_psf_rejects_a_stamp_larger_than_the_binned_image():
 
 
 def test_delivered_psf_needs_an_rng_to_draw():
-    psf = DeliveredPSF(fits_path=DEFAULT_PSF_FITS, plate_scale=1.007, pixel_size=3.76, randomize_pixel_phase=True)
+    psf = DeliveredPSF(fits_path=DEFAULT_PSF_FITS, plate_scale=PLATE_SCALE, pixel_size=PIXEL_SIZE, randomize_pixel_phase=True)
     with pytest.raises(ValueError, match="pass a seeded rng"):
         psf.with_seeing(1.0, band="beta")  # random field position
     with pytest.raises(ValueError, match="pass a seeded rng"):
@@ -463,8 +463,11 @@ def test_delivered_psf_needs_an_rng_to_draw():
 
 
 def test_delivered_optical_hfd_is_in_arcsec():
-    psf = DeliveredPSF(fits_path=DEFAULT_PSF_FITS, plate_scale=1.007, pixel_size=3.76)
-    _, _, hfd = psf.with_seeing(0.0, band="beta", field_angle_deg=0.0, pixel_phase=(0, 0), return_optical_hfd=True)
-    optics = psf._optics("beta", 0)
-    hfd_um = _half_flux_diameter(optics, psf._spacing)
-    assert hfd == pytest.approx(hfd_um * 1.007 / 3.76, rel=1e-12)
+    """The optical half-flux diameter scales with the plate scale, as an angle does."""
+
+    def hfd(plate_scale):
+        psf = DeliveredPSF(fits_path=DEFAULT_PSF_FITS, plate_scale=plate_scale, pixel_size=PIXEL_SIZE)
+        return psf.with_seeing(0.0, band="beta", field_angle_deg=0.0, pixel_phase=(0, 0), return_optical_hfd=True)[2]
+
+    assert hfd(2 * PLATE_SCALE) == pytest.approx(2 * hfd(PLATE_SCALE), rel=1e-9)
+    assert 0.5 < hfd(PLATE_SCALE) < 5.0  # arcsec, not um or pixels

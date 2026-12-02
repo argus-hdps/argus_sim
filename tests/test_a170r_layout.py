@@ -75,7 +75,7 @@ def test_b2r1_table_is_two_to_one(a170r):
     assert hashlib.sha256(path.read_bytes()).hexdigest() == B2R1_SHA256
     table = load_band_table(lay.meta["band_table"])
     assert set(table) == set(int(t) for t in a170r["tel_id"])
-    assert sum(v == "b" for v in table.values()) == 800
+    assert list(table.values()).count("b") == 800 and list(table.values()).count("rho") == 400
 
 
 def test_band_table_is_mirror_antisymmetric(a170r):
@@ -99,11 +99,9 @@ def test_band_table_is_mirror_antisymmetric(a170r):
 
 def test_south_station_points_north(a170r):
     """A station south of the axis (bearing near 90) leans through the axis, so its sight line points north."""
-    raw = np.genfromtxt(
-        [line for line in open(files("argus_sim").joinpath("data", "layouts", LAYOUTS["A170r_1200"].filename)) if line.strip() and not line.startswith("#")],
-        delimiter=",",
-        names=True,
-    )
+    with files("argus_sim").joinpath("data", "layouts", LAYOUTS["A170r_1200"].filename).open() as fh:
+        lines = [line for line in fh if line.strip() and not line.startswith("#")]
+    raw = np.genfromtxt(lines, delimiter=",", names=True)
     south = (np.abs(raw["az_deg"] - 90.0) < 45.0) & (raw["ring_n"] > 0)
     assert south.sum() > 100
     assert np.all(np.cos(np.radians(np.asarray(a170r["az"])[south])) > np.cos(np.radians(45.0)))

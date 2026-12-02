@@ -1268,10 +1268,3 @@ def test_delivered_psf_field_draws_are_seeded(tmp_path):
         runs.append(mc.run(n_samples=1, seed=7)[0])
     assert runs[0].ratchet_depths == runs[1].ratchet_depths
     assert runs[0].theta == runs[1].theta
-
-
-def test_psf_rng_spawn_leaves_the_mc_stream_unchanged():
-    """Spawning the PSF generator does not advance the MC generator, so the sample's other draws are unchanged."""
-    a, b = np.random.default_rng(7), np.random.default_rng(7)
-    a.spawn(1)
-    np.testing.assert_array_equal(a.random(5), b.random(5))

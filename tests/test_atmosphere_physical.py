@@ -97,3 +97,27 @@ def test_default_atmosphere_is_physical_and_bounded():
     tp = SystemThroughput(filters={"beta": True, "rho": True})
     assert tp.atmosphere_file.endswith("mcdonald_physical_atm.txt")
     assert 0.0 <= tp.filt_wav["atmosphere"].min() and tp.filt_wav["atmosphere"].max() <= 1.0
+
+
+def test_mcdonald_atmosphere_matches_angione():
+    """The adjusted profile reproduces the McDonald u, b, v means and keeps tau above the site's Rayleigh depth."""
+    from argus_sim.atmosphere import adjust_to_mcdonald
+
+    ref = np.loadtxt(str(files("argus_sim").joinpath("data", "throughputs", "pachon_modtran_atm_aerosols.txt")), skiprows=1)
+    T, fit = adjust_to_mcdonald(ref[:, 0], ref[:, 1])
+    for a in ANGIONE_1986.values():
+        k = -2.5 * np.log10(np.interp(a["lam_nm"], ref[:, 0], T))
+        assert k == pytest.approx(a["k"], abs=0.01)
+    assert np.all(-np.log(T) >= rayleigh_tau(ref[:, 0], isa_pressure_mb(MCDONALD_ALT_M)) - 1e-9)
+    shipped = np.loadtxt(str(files("argus_sim").joinpath("data", "throughputs", "mcdonald_adjusted_atm.txt")), skiprows=1)
+    np.testing.assert_allclose(shipped[:, 1], T, rtol=1e-8, atol=1e-10)
+
+
+def test_system_throughput_reads_the_atmosphere_file():
+    """atmosphere_file selects the zenith profile."""
+    from argus_sim import SystemThroughput
+
+    p = SystemThroughput(filters={"beta": True}, atmosphere_file="pachon_modtran_atm_aerosols.txt")
+    m = SystemThroughput(filters={"beta": True}, atmosphere_file="mcdonald_adjusted_atm.txt")
+    i = np.argmin(abs(p.wav.value - 450))
+    assert m.filt_wav.atmosphere[i] > p.filt_wav.atmosphere[i]

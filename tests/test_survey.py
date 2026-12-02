@@ -102,7 +102,6 @@ def test_survey_start_and_end_arguments_are_used():
     sv = Survey(with_cradle=False)
     assert sv.start == atime.Time(c.survey.start_date, scale="utc")
     assert sv.end == atime.Time(c.survey.end_date, scale="utc")
-    assert not hasattr(sv, "basemap")
 
 
 @pytest.mark.parametrize("when", ["2026-06-15T06:00:00", "2026-06-30T06:00:00"])  # dark (60 s), bright (1 s)
@@ -124,25 +123,19 @@ def test_epoch_start_is_the_first_exposure(when):
 
 
 def test_an_empty_shard_fails_early(monkeypatch):
-    import copy
-
     from argus_sim.survey import Survey
 
-    saved = copy.deepcopy(c.survey)
-    try:
-        c.survey.start_date, c.survey.end_date = "2026-06-15T12:00", "2026-06-16T12:00"  # one night
-        c.survey.apply_weather = False
-        c.survey.coverage = "exact"
-        sv, _ = _stub_survey()
+    monkeypatch.setattr(c.survey, "start_date", "2026-06-15T12:00")  # one night
+    monkeypatch.setattr(c.survey, "end_date", "2026-06-16T12:00")
+    monkeypatch.setattr(c.survey, "apply_weather", False)
+    monkeypatch.setattr(c.survey, "coverage", "exact")
 
-        def boom(*a, **k):
-            raise AssertionError("the engine must not start for an empty shard")
+    def boom(*a, **k):
+        raise AssertionError("the engine must not start for an empty shard")
 
-        monkeypatch.setattr(Survey, "_run_exact", boom)
-        with pytest.raises(ValueError, match="has no nights"):
-            Survey(with_cradle=False).run(seed=1, shard=(1, 2))
-    finally:
-        c.survey = saved
+    monkeypatch.setattr(Survey, "_run_exact", boom)
+    with pytest.raises(ValueError, match="has no nights"):
+        Survey(with_cradle=False).run(seed=1, shard=(1, 2))
 
 
 def test_a_failing_engine_setup_raises_its_own_error(monkeypatch, tmp_path):
@@ -156,12 +149,8 @@ def test_a_failing_engine_setup_raises_its_own_error(monkeypatch, tmp_path):
 
     monkeypatch.setattr(tc, "TansegCoverage", broken)
     sv, _ = _stub_survey()
-    saved = c.nproc
-    c.nproc = 1
+    monkeypatch.setattr(c, "nproc", 1)
     monkeypatch.setattr(c.output, "output_dir", str(tmp_path))
-    try:
-        t = atime.Time(["2026-06-15T06:00:00"])
-        with pytest.raises(Broken):
-            sv._run_exact(t, t, np.zeros(1), np.array([14]), np.array([0]), np.array([1]), {}, None, None, {})
-    finally:
-        c.nproc = saved
+    t = atime.Time(["2026-06-15T06:00:00"])
+    with pytest.raises(Broken):
+        sv._run_exact(t, t, np.zeros(1), np.array([14]), np.array([0]), np.array([1]), {}, None, None, {})

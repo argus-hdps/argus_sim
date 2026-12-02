@@ -264,9 +264,9 @@ PHASES = ((0.25, 0.75), (0.75, 0.25), (0.0, 0.5), (0.5, 0.0))
 
 
 @pytest.mark.parametrize("band", ["beta", "rho"])
-def test_delivered_psf_ee50_spans_two_to_three_pixels(band):
-    # seeing-free pixelated EE50 (about the centroid) of the default PSF: 1.8-3.0 px across the field, area mean
-    # ~2.1 px over the sensor
+def test_delivered_psf_ee50_range(band):
+    # seeing-free pixelated EE50 (about the centroid) of the shipped default PSF table: 1.8-3.0 px across the field,
+    # area mean 2.13 px over the sensor (regression values for that table)
     z = DeliveredPSF.from_config(Config(sim_version="t"))
     ang = z.field_angles(band)
     px = (

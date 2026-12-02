@@ -232,9 +232,13 @@ def test_shard_ratchets_partition_whole_nights():
             if len(a) and len(b):
                 assert nights[a[-1]] != nights[b[0]]  # never splits a night
     sizes = [len(shard_ratchets(nights, k, 2)) for k in range(2)]
-    assert abs(sizes[0] - sizes[1]) <= 41
+    assert abs(sizes[0] - sizes[1]) <= np.unique(nights, return_counts=True)[1].max()  # balanced to within a night
     with pytest.raises(ValueError):
         shard_ratchets(nights, 2, 2)
+
+
+def test_parse_shard():
+    """--shard k/n parses to (k, n); k must be below n."""
     assert drv.parse_shard("1/3") == (1, 3) and drv.parse_shard(None) is None
     with pytest.raises(ValueError):
         drv.parse_shard("3/3")
@@ -256,6 +260,9 @@ _PHYSICS = {
     "relative_illumination": {"path": "/data/v.csv", "beta": [[0.0, 2.0], [1.0, 0.9]]},
     "transparency_prior": {"dist": "beta", "a": 9.0, "b": 1.0},
     "solar_activity_prior": "epoch",
+    "min_moon_sep_deg": 5.0,
+    "cadence": {"base_cadence_s": 60.0},
+    "ivar_convention": {"version": 2},
 }
 
 
@@ -312,7 +319,8 @@ def test_merge_shards(tmp_path, monkeypatch):
     man = json.loads((out / "exact_manifest.json").read_text())
     assert [nt["night"] for nt in man["nights"]] == [61205, 61206, 61207] and man["n_ratchets"] == 6
     assert man["gpu_device_used_peak_bytes"] == 101 and len(man["shards"]) == 2
-    assert len(s["nights"]) == 5 and set(s["span"]) == {"beta", "rho", "comb"}  # comb: the matched two-band stack and "shard" not in s["settings"]
+    assert len(s["nights"]) == 5 and set(s["span"]) == {"beta", "rho", "comb"}  # comb: the matched two-band stack
+    assert "shard" not in s["settings"]
     with open(out / "night_summary.csv") as f:
         assert len(f.read().strip().splitlines()) == 6
     with pytest.raises(ValueError):  # not empty any more
@@ -355,7 +363,7 @@ def test_merge_accepts_shards_that_differ_only_per_shard(tmp_path, monkeypatch):
         ("psf_model", "gaussian"),
         ("min_moon_sep_deg", 3.0),
         ("cadence", {"base_cadence_s": 30.0}),
-        ("ivar_convention", {"version": 2}),
+        ("ivar_convention", {"version": 1}),
     ],
 )
 def test_merge_rejects_shards_with_different_physics(tmp_path, monkeypatch, key, value):
@@ -424,6 +432,8 @@ def test_span_summary_mixed_cadence_new_and_old_runs(tmp_path):
     out = drv.span_summary(str(tmp_path), man)
     rate = c.survey.detection_snr / np.sqrt(15 * 60**2 * w60 + 900 * w1) / 0.8  # hand-computed SNR^2 sum
     assert out["beta"]["median_limmag"] == pytest.approx(-2.5 * np.log10(rate / 1e10), abs=1e-4)
+    mb, mr = out["beta"]["median_limmag"], out["rho"]["median_limmag"]  # one minipix: medians stack as the limits do
+    assert out["comb"]["median_limmag"] == pytest.approx(1.25 * np.log10(10 ** (0.8 * mb) + 10 ** (0.8 * mr)), abs=1e-4)
     old_dir = tmp_path / "old"
     _write_mixed_totals(str(old_dir), tid, scaled=False)
     old = drv.span_summary(str(old_dir), _manifest())  # no convention key: read the old (biased) way
@@ -431,6 +441,7 @@ def test_span_summary_mixed_cadence_new_and_old_runs(tmp_path):
     assert old["beta"]["median_limmag"] == pytest.approx(-2.5 * np.log10(legacy / 1e10), abs=1e-4)
 
 
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="counts open files through /proc")
 def test_record_stats_closes_the_epoch_records(tmp_path):
     tid = sh.tiles(10.0, 10.6)["tanseg_id"][:2]
     files = []

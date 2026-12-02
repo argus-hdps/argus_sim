@@ -171,8 +171,11 @@ def test_profile_and_assignment_do_not_mix(layout, tmp_path):
 
 
 def test_sensor_signs_are_checked():
-    with pytest.raises(ConfigException):
-        Config(sim_version="t").telescope.__class__(psf_sensor_signs=[1, 2])
+    from argus_sim.config import TelescopeUnit
+
+    assert TelescopeUnit(psf_sensor_signs=[1, -1]).psf_sensor_signs == [1, -1]
+    with pytest.raises(ConfigException, match="psf_sensor_signs"):
+        TelescopeUnit(psf_sensor_signs=[1, 2])
 
 
 def test_save_load_round_trip(tmp_path):

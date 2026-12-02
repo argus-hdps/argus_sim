@@ -17,7 +17,7 @@ from argus_sim.lightcurve import depth as dp
 from argus_sim.lightcurve import store as st
 from argus_sim.lightcurve.run import night_status
 
-# --- 1. caches keyed on their inputs ---------------------------------------------------------------------------------
+# --- caches keyed on their inputs -------------------------------------------------------------------------------------
 
 
 def test_digest_changes_with_any_input():
@@ -112,7 +112,7 @@ def test_a_census_that_fails_the_mask_check_is_not_kept(tmp_path, monkeypatch):
     assert len(calls) == 2  # the second build recomputed the census rather than reusing a failed one
 
 
-# --- 3. night statuses ---------------------------------------------------------------------------------------------
+# --- night statuses ---------------------------------------------------------------------------------------------------
 
 PLANNED = np.array([10, 11, 12, 13])
 RN = np.array([10, 11, 12, 12])  # night 13 has no ratchet: weather
@@ -166,7 +166,7 @@ def test_a_partial_store_does_not_judge_unobserved_nights():
     assert _status([], [], [], [], complete=False) == ["observed", "unrecorded", "unrecorded", "unrecorded"]
 
 
-# --- 4. binning never mixes positions or tiles ---------------------------------------------------------------------
+# --- binning never mixes positions or tiles ---------------------------------------------------------------------------
 
 
 def _lc(n=20):
@@ -196,7 +196,7 @@ def test_binning_keeps_sources_apart():
     assert len(bin_lightcurve(lc, by="night")) == 1
 
 
-# --- 5. the manifest leaves temporary files out --------------------------------------------------------------------
+# --- the manifest leaves temporary files out --------------------------------------------------------------------------
 
 
 def test_manifest_skips_temporary_files(tmp_path):
@@ -209,7 +209,7 @@ def test_manifest_skips_temporary_files(tmp_path):
     assert [f["path"] for f in man["files"]] == ["tiles.npz"]
 
 
-# --- 7. at most a window of extracted ratchets in flight -----------------------------------------------------------
+# --- at most a window of extracted ratchets in flight -----------------------------------------------------------------
 
 
 def test_bounded_imap_keeps_order_and_bounds_the_tasks_in_flight():
@@ -232,7 +232,7 @@ def test_bounded_imap_keeps_order_and_bounds_the_tasks_in_flight():
     assert state["peak"] <= 3
 
 
-# --- 8. the depth threshold is the run's ----------------------------------------------------------------------------
+# --- the depth threshold is the run's ---------------------------------------------------------------------------------
 
 
 def test_tile_depth_uses_the_given_threshold():
@@ -246,7 +246,7 @@ def test_tile_depth_uses_the_given_threshold():
     assert m5 - m10 == pytest.approx(2.5 * np.log10(2.0))
 
 
-# --- 9. relative illumination keyed by either band name -------------------------------------------------------------
+# --- relative illumination keyed by either band name ------------------------------------------------------------------
 
 
 def test_relative_illumination_falls_back_to_the_canonical_band():
@@ -258,7 +258,7 @@ def test_relative_illumination_falls_back_to_the_canonical_band():
         st._band_curve(table, "r", "rho")
 
 
-# --- 10. an empty plan says so ----------------------------------------------------------------------------------------
+# --- an empty plan says so --------------------------------------------------------------------------------------------
 
 
 def test_a_plan_with_no_rows_is_a_clear_error():
@@ -267,7 +267,7 @@ def test_a_plan_with_no_rows_is_a_clear_error():
         st._plan(np.zeros(5, np.int64), 100, 100, 10)
 
 
-# --- 12. peak memory in GB on every platform -------------------------------------------------------------------------
+# --- peak memory in GB on every platform ------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(("platform", "maxrss", "gb"), [("linux", 2_000_000, 2.048), ("darwin", 2_000_000_000, 2.0)])
@@ -280,6 +280,9 @@ def test_peak_rss_units(monkeypatch, platform, maxrss, gb):
     monkeypatch.setattr(st.sys, "platform", platform)
     monkeypatch.setattr(st.resource, "getrusage", lambda who: Usage)
     assert st._rss_gb() == pytest.approx(gb)
+
+
+# --- the depth follows the run's ivar convention ----------------------------------------------------------------------
 
 
 def test_tile_depth_follows_the_run_ivar_convention():
