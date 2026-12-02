@@ -129,6 +129,7 @@ src/argus_sim/data/*
 !src/argus_sim/data/throughputs/
 !src/argus_sim/data/layouts/
 !src/argus_sim/data/delivered_psf.fits
+!src/argus_sim/data/psf_sample/
 
 # wget download artifacts in data dirs
 src/argus_sim/data/throughputs/wget-log*
