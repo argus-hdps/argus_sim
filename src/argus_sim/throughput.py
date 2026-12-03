@@ -176,11 +176,16 @@ class SystemThroughput:
 
 
 def load_relative_illumination(path: str) -> dict[str, tuple[np.ndarray, np.ndarray]]:
-    """Read a relative-illumination CSV (``band, theta_deg, rel_illum``): per band, field angles and values, sorted."""
+    """Read a relative-illumination CSV (``band, theta_deg, rel_illum``): per band, field angles and values, sorted.
+
+    ``path`` may name a packaged table relative to ``argus_sim/data`` (:func:`argus_sim.config.data_path`).
+    """
     import csv
 
+    from .config import data_path
+
     rows: dict[str, list[tuple[float, float]]] = {}
-    with open(path) as f:
+    with open(data_path(path)) as f:
         for rec in csv.DictReader(f):
             v = float(rec["rel_illum"])
             if not 0.0 < v <= 1.5:
