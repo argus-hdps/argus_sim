@@ -24,7 +24,10 @@ def main(argv=None) -> None:
         "--check-every",
         type=int,
         default=500,
-        help="compare the recomputed masks bit by bit with the run on every n-th ratchet (default 500)",
+        help=(
+            "compare a sample of the recomputed partial masks bit by bit with the run on every n-th ratchet "
+            "(default 500)"
+        ),
     )
     b.add_argument("--limit-ratchets", type=int, help="index only the first n ratchets (timing trials)")
     b.add_argument(
@@ -38,7 +41,10 @@ def main(argv=None) -> None:
     b.add_argument(
         "--sorted-from",
         metavar="V1_STORE",
-        help="take the sorted rows from a format-1 store of the same run instead of sorting the epoch records",
+        help=(
+            "take the sorted rows from a kept build/sorted directory of the same run instead of sorting the epoch "
+            "records"
+        ),
     )
     v = sub.add_parser("visits", help="print the visit table of one position")
     v.add_argument("store", help="store directory, run directory or s3:// URI")
@@ -59,7 +65,8 @@ def main(argv=None) -> None:
             sorted_from=a.sorted_from,
         )
     else:
-        vis = SurveyRun(a.store).visits(a.ra, a.dec)
+        with SurveyRun(a.store) as run:
+            vis = run.visits(a.ra, a.dec)
         if a.output:
             vis.write(a.output, overwrite=True)
         else:

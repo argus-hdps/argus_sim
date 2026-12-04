@@ -1,9 +1,11 @@
 """Tile depth maps: per tile, band and half-year, the stacked depth and the counts of slots and nights.
 
-The build sums, per minipix of a tile, the survey's weight n x T^2 / sigma_bkg^2, the exposure count and the
-exposure time, as ``MinipixAccumulator`` does, from the full-precision pair records. A partial pair adds to one run
-of columns per grid row (``geometry.row_runs``), so the sums use a difference array along each row. The tile's
-depth is the median, over its owned minipixes that the period covered, of the per-minipix 5-sigma depth.
+The build sums, per minipix of a tile, the survey's weight n x T^2 / sigma_bkg^2 (times (t / t_base)^2 for runs
+with ``ivar_convention`` version 2), the exposure count and the exposure time, as ``MinipixAccumulator`` does, from
+the full-precision pair records; ``tanseg_coverage.signal_rate`` turns the sums into a depth the way the run
+does. A partial pair adds to one run of columns per grid row (``geometry.row_runs``), so the sums use a difference
+array along each row. The tile's depth is the median, over its owned minipixes that the period covered, of the
+per-minipix nsigma depth.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ import numpy as np
 
 from .geometry import GRID
 
-NSIGMA = 5.0
+NSIGMA = 5.0  # default detection threshold; a build passes the run's survey.detection_snr
 DEPTH_COLUMNS = (
     "band",
     "period",
@@ -82,14 +84,23 @@ def tile_rows(
     owned: np.ndarray,
     counts: dict,
     zeropoints: list[tuple[float, float]],
+    nsigma: float = NSIGMA,
+    *,
+    base_s: float = 60.0,
+    fast_s: float = 1.0,
+    ivar_scaled: bool = False,
 ) -> list[tuple]:
     """Return the depth-map rows of one tile, one per (band, period) with records plus one per band for "all".
 
     ``sums`` from ``TileDepth.sums``; ``owned`` (64, 64) bool; ``counts[(b, p)]`` = (n_nights, n_slots_60,
     n_slots_1, n_frames) for the pairs with records; ``zeropoints[b]`` = (zp_photons_per_sec, band_qe). Period
-    index ``n_periods`` stands for "all".
+    index ``n_periods`` stands for "all". ``nsigma`` is the run's detection threshold (``survey.detection_snr``).
+    ``base_s``, ``fast_s`` and ``ivar_scaled`` are the run's exposure times and ivar convention
+    (``tanseg_coverage.run_ivar_convention``); the sums must have been made with the same convention.
     """
-    iv, n60, n1, esec = sums
+    from ..tanseg_coverage import signal_rate
+
+    iv, n60, n1 = sums[:3]  # sums[3], exposure seconds, is not needed for the depth
     nb, nper = iv.shape[:2]
     n_own = max(int(owned.sum()), 1)
     out = []
@@ -100,16 +111,15 @@ def tile_rows(
             continue
         for p in [*present, nper]:
             if p == nper:
-                v, a60, a1, es = (x[b].sum(0) for x in (iv, n60, n1, esec))
+                v, a60, a1 = (x[b].sum(0) for x in (iv, n60, n1))
                 cnt = tuple(sum(counts[(b, q)][k] for q in present) for k in range(4))
             else:
-                v, a60, a1, es = iv[b, p], n60[b, p], n1[b, p], esec[b, p]
+                v, a60, a1 = iv[b, p], n60[b, p], n1[b, p]
                 cnt = counts[(b, p)]
             ok = owned & (v > 0)
             lim = np.nan
             if ok.any():
-                mean_t = es[ok] / (a60[ok] + a1[ok])
-                rate = NSIGMA / np.sqrt(v[ok]) / mean_t / qe
+                rate = signal_rate(v[ok], a60[ok], a1[ok], nsigma, qe, base_s, fast_s, scaled=ivar_scaled)
                 lim = float(np.median(-2.5 * np.log10(rate / zp)))
             out.append((b, p, tanseg_id, lim, ok.sum() / n_own, *cnt))
     return out

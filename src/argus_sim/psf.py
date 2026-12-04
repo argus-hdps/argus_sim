@@ -25,29 +25,7 @@ if TYPE_CHECKING:
 
 @jit(nopython=True)
 def gaus2d(x: float, y: float, mx: float, my: float, sx: float, sy: float) -> float:
-    """Calculate the value of a 2D Gaussian function at given coordinates.
-
-    Parameters
-    ----------
-    x : float
-        The x-coordinate.
-    y : float
-        The y-coordinate.
-    mx : float
-        The mean of the Gaussian in the x-direction.
-    my : float
-        The mean of the Gaussian in the y-direction.
-    sx : float
-        The standard deviation of the Gaussian in the x-direction.
-    sy : float
-        The standard deviation of the Gaussian in the y-direction.
-
-    Returns
-    -------
-    float
-        The value of the 2D Gaussian function at the given coordinates.
-
-    """
+    """Normalised 2-D Gaussian with means (mx, my) and per-axis sigmas (sx, sy), evaluated at (x, y)."""
     return (
         1.0 / (2.0 * np.pi * sx * sy) * np.exp(-((x - mx) ** 2.0 / (2.0 * sx**2.0) + (y - my) ** 2.0 / (2.0 * sy**2.0)))
     )
@@ -93,21 +71,20 @@ class GaussianPSF:
         Parameters
         ----------
         stamp_size : Optional[int], optional
-            The size of the stamp in arcseconds. Default is 28.
+            Stamp width in arcsec (callers pass survey.stamp_size, in pixels; the two agree only at ~1"/px).
+            Default 28.
         stamp_resolution : Optional[float], optional
-            The resolution of the stamp in arcseconds. Default is 0.1.
+            Target subsample size in arcsec, rounded so a whole number of subsamples fits one detector pixel.
+            Default 0.1.
         plate_scale : Optional[float], optional
             The plate scale in arcseconds per pixel. Default is 1.007.
         pixel_size : Optional[float], optional
             The size of the pixels in microns. Default is 3.76.
         rms_spot_size : Optional[float], optional
-            The RMS spot size in microns. Default is 3.2.
+            Per-axis Gaussian sigma of the optics in microns (a radial RMS spot size is sqrt(2) larger).
+            Default 3.2.
         base_psf : Optional[str], optional
             The base PSF type. Default is "gauss".
-
-        Returns
-        -------
-        None
 
         """
         self.log = get_logger(__name__)
@@ -117,7 +94,13 @@ class GaussianPSF:
         self.pixel_size = pixel_size
         self.rms_spot_size = rms_spot_size
 
-        x = np.linspace(-stamp_size // 2, stamp_size // 2, np.round(stamp_size / stamp_resolution).astype(int))
+        # A whole number of subpixels per detector pixel, so the stamp bins exactly to plate_scale pixels with the
+        # star where it was put; stamp_resolution is rounded to the nearest such subpixel.
+        self._n_pix = max(1, int(round(stamp_size / plate_scale)))
+        self._k = max(1, int(round(plate_scale / stamp_resolution)))
+        self._sub = plate_scale / self._k
+        n = self._n_pix * self._k
+        x = (np.arange(n) - (n - 1) / 2) * self._sub
 
         self.x, self.y = np.meshgrid(x, x)
 
@@ -129,23 +112,24 @@ class GaussianPSF:
         Parameters
         ----------
         seeing : float
-            The seeing value.
+            Atmospheric seeing FWHM in arcsec (0 for none).
         mx : float, optional
-            The mean of the Gaussian in the x-direction. Default is 0.
+            Centre offset in x, arcsec. Default 0.
         my : float, optional
-            The mean of the Gaussian in the y-direction. Default is 0.
+            Centre offset in y, arcsec. Default 0.
         return_fwhm : bool, optional
-            Whether to return the full width at half maximum (FWHM). Default is True.
+            If True, also return the delivered half-flux diameter (arcsec). Default True.
         **kwargs
-            Ignored. Accepts ``band``, ``rng``, and ``return_optical_hfd``
-            for interface compatibility with DeliveredPSF.
+            Accepts ``band``, ``rng`` and ``return_optical_hfd`` for interface compatibility with
+            DeliveredPSF.  ``band`` and ``rng`` are ignored; ``return_optical_hfd`` also returns the
+            optical half-flux diameter.
 
         Returns
         -------
         np.ndarray
             The downscaled PSF.
         float, optional
-            The FWHM if return_fwhm is True.
+            The half-flux diameter in arcsec, if return_fwhm is True.
 
         """
         return_optical_hfd = kwargs.get("return_optical_hfd", False)
@@ -154,21 +138,14 @@ class GaussianPSF:
         psf = gaus2d(self.x, self.y, mx=mx, my=my, sx=optical_stddev, sy=optical_stddev)
 
         if seeing > 0:
-            fwhm_seeing_px = seeing / self.stamp_resolution
+            fwhm_seeing_px = seeing / self._sub
             kernel = _moffat_kernel_2d(fwhm_seeing_px)
             psf = fftconvolve(psf, kernel, mode="same")
             psf = np.maximum(psf, 0.0)
 
-        full_res_scale = self.stamp_size / self.x.shape[0]
         real_scale = self.plate_scale
-        downscale_factor = int(np.round(real_scale / full_res_scale))
-
-        m_bins = psf.shape[0] // downscale_factor
-        n_bins = psf.shape[1] // downscale_factor
-
-        # Crop to exact multiple before reshaping
-        psf = psf[: m_bins * downscale_factor, : n_bins * downscale_factor]
-        psf = psf.reshape(m_bins, downscale_factor, n_bins, downscale_factor).sum(3).sum(1)
+        k, m = self._k, self._n_pix
+        psf = psf.reshape(m, k, m, k).sum(3).sum(1)
         psf /= psf.sum()
         if return_fwhm:
             delivered_hfd = _half_flux_diameter(psf, real_scale)
@@ -191,7 +168,7 @@ class GaussianPSF:
         Parameters
         ----------
         seeing : float
-            The seeing value.
+            Atmospheric seeing FWHM, arcsec.
         rate : u.Quantity[u.arcsec / u.second]
             The drift rate in arcseconds per second.
         angle : u.Quantity[u.deg]
@@ -311,8 +288,6 @@ def elongate_psf(
         return psf
 
     kernel = _line_kernel(length_px, angle_deg)
-    from scipy.signal import fftconvolve
-
     convolved = fftconvolve(psf, kernel, mode="same")
     convolved /= convolved.sum()
     return convolved
@@ -332,13 +307,14 @@ def _half_flux_diameter(psf: np.ndarray, spacing: float) -> float:
     Returns
     -------
     float
-        Diameter encircling half the total flux.
+        Diameter encircling half the total flux, about the flux centroid (as a barycentre-based bench or
+        pipeline measurement centres it; the peak pixel sits off the centroid of an aberrated image).
 
     """
-    cy, cx = np.unravel_index(np.argmax(psf), psf.shape)
     yy, xx = np.mgrid[: psf.shape[0], : psf.shape[1]]
-    r = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2) * spacing
     total = psf.sum()
+    cy, cx = (psf * yy).sum() / total, (psf * xx).sum() / total
+    r = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2) * spacing
 
     r_flat = r.ravel()
     flux_flat = psf.ravel()
@@ -360,9 +336,9 @@ def _match_ee50(
 
     The naive closed-form kernel (assuming Gaussian HFD scaling) undersizes
     the kernel for non-Gaussian PSFs such as a diffraction pattern
-    with side lobes.  This function uses bisection on the kernel sigma to match the
-    measured half-flux diameter to ``target_hfd`` within fractional
-    tolerance ``tol``.
+    with side lobes.  Bisects on the kernel sigma until the measured
+    half-flux diameter matches ``target_hfd`` within fractional tolerance
+    ``tol``.
 
     Parameters
     ----------
@@ -438,7 +414,9 @@ class DeliveredPSF:
 
     The file has one binary-table extension with columns ``BAND`` (the survey band, ``beta`` or ``rho``), ``THETA``
     (field angle from the optical axis, degrees) and ``PSF`` (the ``NPIX x NPIX`` image, flattened), and header
-    keywords ``OVERSAMP`` and ``NPIX``.
+    keywords ``OVERSAMP`` and ``NPIX``.  Optional columns ``X_MM`` and ``Y_MM`` give each row's sensor position
+    (mm from the sensor centre along its long and short axes); per-OTA tables use them for a 2-D lookup
+    (:mod:`argus_sim.psf_assignment`).
 
     Parameters
     ----------
@@ -492,21 +470,103 @@ class DeliveredPSF:
             bands = np.array([b.strip() for b in table["BAND"]])
             field_angles = np.array(table["THETA"], dtype=np.float64)
             self._images = np.array(table["PSF"], dtype=np.float64).reshape(len(bands), npix, npix)
+            names = table.columns.names
+            xy = (
+                np.stack([np.array(table["X_MM"], np.float64), np.array(table["Y_MM"], np.float64)], axis=1)
+                if "X_MM" in names and "Y_MM" in names
+                else None
+            )
         self._images /= self._images.sum(axis=(1, 2), keepdims=True)
         self._spacing = pixel_size / self._oversample
+        # A pixel phase drops up to OVERSAMP - 1 leading samples before binning; _bin_stamp checks each phase.
+        if npix // self._oversample < stamp_size:
+            raise ValueError(
+                f"{fits_path}: a {npix}-sample PSF at OVERSAMP {self._oversample} bins to "
+                f"{npix // self._oversample} pixels, smaller than stamp_size {stamp_size}"
+            )
 
         self._band_index: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        self._band_xy: dict[str, np.ndarray | None] = {}
         for band_str in np.unique(bands):
             rows = np.where(bands == band_str)[0]
-            order = np.argsort(field_angles[rows])
+            order = np.argsort(field_angles[rows], kind="stable")
             self._band_index[band_str] = (field_angles[rows][order], rows[order])
+            self._band_xy[band_str] = None if xy is None else xy[rows[order]]
         unknown = sorted(set(ee50_profile or {}) - set(self._band_index))
         if unknown:
             raise ValueError(f"EE50 profile bands {unknown} are not in the PSF file (bands {sorted(self._band_index)})")
 
+    @property
+    def bands(self) -> list[str]:
+        """Bands in the file."""
+        return sorted(self._band_index)
+
     def field_angles(self, band: str) -> np.ndarray:
         """Tabulated field angles (degrees, increasing) for ``band``."""
         return np.asarray(self._band_index[band][0], dtype=np.float64)
+
+    def sensor_positions(self, band: str) -> np.ndarray | None:
+        """``(n, 2)`` sensor positions (mm) of ``band``'s rows in :meth:`field_angles` order, or None without them."""
+        return self._band_xy[band]
+
+    def sharpness_grid(self, band: str, index: int, seeings, pixel_phases) -> np.ndarray:
+        """Sharpness sum(stamp^2) of ``band``'s ``index``-th tabulated PSF at each seeing, averaged over the phases.
+
+        The same stamps as :meth:`with_seeing` at that row's field angle, with the seeing convolution done once per
+        seeing for all phases.
+        """
+        psf0 = self._optics(band, index)
+        out = np.empty(len(seeings))
+        for j, fwhm in enumerate(seeings):
+            psf = self._with_seeing_kernel(psf0, float(fwhm))
+            out[j] = np.mean([np.sum(self._bin_stamp(psf, self._phase_offsets(ph, None)) ** 2) for ph in pixel_phases])
+        return out
+
+    def sharpness_blur_grid(self, band: str, index: int, seeings, pixel_phases, sigmas, angles) -> np.ndarray:
+        """Sharpness as :meth:`sharpness_grid`, also blurred by an elliptical Gaussian of RMS (major, minor).
+
+        Returns (n_seeing, n_sigma, n_sigma), indexed [seeing, major, minor] over ``sigmas`` (arcsec, ascending,
+        starting at 0) and symmetric in the last two.  An elongated blur is averaged over the major-axis
+        ``angles`` (deg, on the sensor); a round one needs no average.  [:, 0, 0] is exactly :meth:`sharpness_grid`.
+        The blur multiplies the seeing-convolved image's transform by the Gaussian's (a circular convolution; the
+        stamp is many blur widths across).
+        """
+        sigmas = np.asarray(sigmas, np.float64)
+        if sigmas[0] != 0:
+            raise ValueError("sigmas must start at 0")
+        to_px = (self.pixel_size / self.plate_scale) / self._spacing
+        psf0 = self._optics(band, index)
+        ny, nx = psf0.shape
+        u = np.fft.rfftfreq(nx)[None, :]
+        v = np.fft.fftfreq(ny)[:, None]
+        offs = [self._phase_offsets(ph, None) for ph in pixel_phases]
+        ns = len(sigmas)
+        out = np.empty((len(seeings), ns, ns))
+
+        def sharp(img):
+            return np.mean([np.sum(self._bin_stamp(img, o) ** 2) for o in offs])
+
+        for j, fwhm in enumerate(seeings):
+            psf = self._with_seeing_kernel(psf0, float(fwhm))
+            out[j, 0, 0] = sharp(psf)
+            F = np.fft.rfft2(psf)
+            for a in range(ns):
+                for b in range(a + 1):
+                    if a == 0:
+                        continue
+                    sM, sm = sigmas[a] * to_px, sigmas[b] * to_px
+                    vals = []
+                    for ang in angles if a != b else (0.0,):
+                        t = np.radians(ang)
+                        ct, st = np.cos(t), np.sin(t)
+                        sxx = sM**2 * ct**2 + sm**2 * st**2
+                        syy = sM**2 * st**2 + sm**2 * ct**2
+                        sxy = (sM**2 - sm**2) * ct * st
+                        otf = np.exp(-2 * np.pi**2 * (sxx * u**2 + 2 * sxy * u * v + syy * v**2))
+                        img = np.maximum(np.fft.irfft2(F * otf, s=psf.shape), 0.0)
+                        vals.append(sharp(img / img.sum()))
+                    out[j, a, b] = out[j, b, a] = np.mean(vals)
+        return out
 
     @classmethod
     def from_config(cls, cfg: Config, **overrides) -> DeliveredPSF:
@@ -557,7 +617,8 @@ class DeliveredPSF:
         band : str
             Survey band name (``beta`` or ``rho``).
         rng : np.random.Generator, optional
-            Random generator for the field position and pixel phase draws.
+            Random generator for the field position and pixel phase draws; required whenever one is drawn
+            (``field_angle_deg`` None, or ``pixel_phase`` None with ``randomize_pixel_phase``).
         pixel_phase : tuple[float, float], optional
             Subpixel phase offset ``(phase_y, phase_x)`` each in ``[0, 1)``,
             controlling where the detector pixel grid falls relative to the
@@ -569,7 +630,7 @@ class DeliveredPSF:
             used.
         return_optical_hfd : bool
             If True, also return the optics-only HFD (before seeing
-            convolution, in microns) as a third element.
+            convolution) in arcsec as a third element, as GaussianPSF does.
         field_angle_deg : float, optional
             Field angle (degrees from the OTA's optical axis) to evaluate at: the
             nearest tabulated angle is used.  When None (default) a random
@@ -583,13 +644,17 @@ class DeliveredPSF:
             ``(stamp, hfd)``: normalized PSF stamp and half-flux diameter
             in arcseconds.  When ``return_optical_hfd`` is True, returns
             ``(stamp, hfd, optical_hfd)`` where ``optical_hfd`` is the
-            HFD before atmospheric seeing convolution.
+            HFD in arcsec before atmospheric seeing convolution.
 
         """
-        _rng = rng if rng is not None else np.random.default_rng()
-
+        _rng = rng
         if band not in self._band_index:
             raise ValueError(f"Band '{band}' not in the PSF file (bands {sorted(self._band_index)})")
+        if rng is None and (field_angle_deg is None or (pixel_phase is None and self.randomize_pixel_phase)):
+            raise ValueError(
+                "DeliveredPSF.with_seeing draws a field position or pixel phase here: pass a seeded rng, "
+                "or both field_angle_deg and pixel_phase"
+            )
         angles, rows = self._band_index[band]
 
         if field_angle_deg is None:
@@ -600,40 +665,66 @@ class DeliveredPSF:
         else:
             theta_deg = float(field_angle_deg)
         nearest_idx = int(np.argmin(np.abs(angles - theta_deg)))
-        psf = self._images[rows[nearest_idx]].copy()
-        spacing = self._spacing
-        ds = self._oversample
+        psf = self._optics(band, nearest_idx)
 
+        arcsec_per_sample = self._spacing * self.plate_scale / self.pixel_size
+        optical_hfd = _half_flux_diameter(psf, arcsec_per_sample) if return_optical_hfd else None
+
+        psf = self._with_seeing_kernel(psf, seeing)
+        stamp = self._bin_stamp(psf, self._phase_offsets(pixel_phase, _rng))
+
+        hfd = _half_flux_diameter(stamp, self.plate_scale)
+
+        if return_optical_hfd:
+            return stamp, hfd, optical_hfd
+        return stamp, hfd
+
+    def _optics(self, band: str, index: int) -> np.ndarray:
+        """Optics-only image of ``band``'s ``index``-th tabulated row, broadened to the EE50 profile if one is set."""
+        angles, rows = self._band_index[band]
+        psf = self._images[rows[index]].copy()
         profile = self.ee50_profile.get(band) if self.ee50_profile else None
         if profile is not None:
-            target_hfd = float(np.interp(float(angles[nearest_idx]), profile[0], profile[1]))
-            psf = _match_ee50(psf, spacing, target_hfd=target_hfd)
+            target_hfd = float(np.interp(float(angles[index]), profile[0], profile[1]))
+            psf = _match_ee50(psf, self._spacing, target_hfd=target_hfd)
+        return psf
 
-        optical_hfd = _half_flux_diameter(psf, spacing) if return_optical_hfd else None
-
+    def _with_seeing_kernel(self, psf: np.ndarray, seeing: float) -> np.ndarray:
+        """Convolve with Moffat seeing of FWHM ``seeing`` arcsec (none at 0) and renormalise."""
         if seeing > 0:
             fwhm_seeing_um = seeing * (self.pixel_size / self.plate_scale)
-            fwhm_seeing_px = fwhm_seeing_um / spacing
+            fwhm_seeing_px = fwhm_seeing_um / self._spacing
             kernel = _moffat_kernel_2d(fwhm_seeing_px)
             psf = fftconvolve(psf, kernel, mode="same")
             psf = np.maximum(psf, 0.0)
             psf /= psf.sum()
+        return psf
 
+    def _phase_offsets(self, pixel_phase, rng) -> tuple[int, int]:
+        """Sample offsets of the detector grid: from ``pixel_phase``, a random draw, or (0, 0)."""
+        ds = self._oversample
         if pixel_phase is not None:
-            offset_y = int(pixel_phase[0] * ds)
-            offset_x = int(pixel_phase[1] * ds)
-        elif self.randomize_pixel_phase:
-            offset_y = int(_rng.uniform(0, ds))
-            offset_x = int(_rng.uniform(0, ds))
-        else:
-            offset_y = 0
-            offset_x = 0
+            return int(pixel_phase[0] * ds), int(pixel_phase[1] * ds)
+        if self.randomize_pixel_phase:
+            offset_y = int(rng.uniform(0, ds))
+            offset_x = int(rng.uniform(0, ds))
+            return offset_y, offset_x
+        return 0, 0
 
+    def _bin_stamp(self, psf: np.ndarray, offsets: tuple[int, int]) -> np.ndarray:
+        """Bin to detector pixels at the sample offsets and cut a normalised stamp around the brightest pixel."""
+        ds = self._oversample
+        offset_y, offset_x = offsets
         psf = psf[offset_y:, offset_x:]
         ny = psf.shape[0] // ds
         nx = psf.shape[1] // ds
         psf = psf[: ny * ds, : nx * ds]
         psf = psf.reshape(ny, ds, nx, ds).sum(axis=(1, 3))
+        if min(ny, nx) < self.stamp_size:
+            raise ValueError(
+                f"at sample offsets {offsets} the PSF bins to {ny} x {nx} pixels, smaller than stamp_size "
+                f"{self.stamp_size}"
+            )
 
         cy, cx = np.unravel_index(np.argmax(psf), psf.shape)
         half = self.stamp_size // 2
@@ -646,9 +737,4 @@ class DeliveredPSF:
         stamp = psf[y0:y1, x0:x1]
 
         stamp /= stamp.sum()
-
-        hfd = _half_flux_diameter(stamp, self.plate_scale)
-
-        if return_optical_hfd:
-            return stamp, hfd, optical_hfd
-        return stamp, hfd
+        return stamp

@@ -15,26 +15,17 @@ from .throughput import SystemThroughput
 
 
 class ABPhot:
-    """A class to handle AB photometry calculations.
-
-    Parameters
-    ----------
-    throughputs_dir : str
-        Directory containing throughput files.
-    collecting_area : Optional[u.Quantity[u.cm**2]], optional
-        The collecting area of one telescope. If None, the configured ``telescope.collecting_area`` is used.
-    throughput_loss : float, optional
-        The throughput loss factor. Default is 1.0.
+    """AB-magnitude <-> photon-rate conversions through the filter-only response (collecting area included).
 
     Attributes
     ----------
     tp : SystemThroughput
         The system throughput object.
     zp_ergs : u.Quantity
-        The zero-point flux density in ergs.
+        The AB zero-point flux density, 3.631e-20 erg s^-1 cm^-2 Hz^-1.
     collecting_area : u.Quantity
         The collecting area of the telescope.
-    freqs : npt.ArrayLike
+    freqs : astropy.units.Quantity
         The throughput frequencies.
 
     Methods
@@ -380,8 +371,8 @@ class ABPhot:
 
         Returns
         -------
-        float
-            The magnitude.
+        numpy.ndarray or float
+            The AB magnitude (dimensionless).
 
         """
         zp_photons = self.photons_from_flux_density(band_name, self.zp_ergs)

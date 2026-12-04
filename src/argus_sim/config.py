@@ -64,6 +64,22 @@ class Observatory:
     # Seasonal seeing on by default: the DIMM seasons of Barker et al. (2003, 2003SPIE.4837..225B), winter apart from
     # the rest (see observatory.site_seeing).
     seasonal_seeing: bool = True
+    # Zenith atmospheric transmission file in data/throughputs (or a path): the McDonald profile built from public
+    # inputs (argus_sim.atmosphere_physical), or "pachon_modtran_atm_aerosols.txt", the Cerro Pachon MODTRAN
+    # profile, or "mcdonald_adjusted_atm.txt", that profile perturbed to McDonald (argus_sim.atmosphere).
+    atmosphere_file: str = "mcdonald_physical_atm.txt"
+    # Seeing model with seasonal_seeing: "barker" (observatory.site_seeing, one lognormal draw per ratchet) or "het"
+    # (observatory.het_site_seeing: monthly HET DIMM medians, a per-night offset and a within-night
+    # Ornstein-Uhlenbeck drift with correlation time seeing_tau_min).
+    seeing_model: str = "barker"
+    seeing_tau_min: float = 60.0
+    # Wavelength of the seeing values (nm): each band's FWHM is scaled by (lambda_eff / ref)^-0.2.  None: no scaling.
+    seeing_ref_wavelength_nm: Optional[float] = None
+    # Enclosure + window seeing (modelled at a 7 C enclosure setpoint): CSV with ``percentile`` and ``combined_arcsec``.  Drawn
+    # per ratchet, capped at enclosure_seeing_clip_arcsec, and added to the zenith site seeing as a 5/3-power sum
+    # (folded in at the zenith, so the airmass term scales it too: slightly conservative).  Needs seeing_model "het".
+    enclosure_seeing_path: Optional[str] = None
+    enclosure_seeing_clip_arcsec: float = 0.35
     solar_activity: float = 0.8  # dimensionless, 0.8 (solar min) to 2.0 (solar max)
     # Photometric (cloud-free) grey transparency, 1.0.  Not what Survey or ForwardMC draw: their per-ratchet
     # transparency is the cloud/cirrus model in forward_mc.DEFAULT_RATCHET_PRIORS.
@@ -75,10 +91,13 @@ class Uptime:
     """Estimates of uptime and weather parameters."""
 
     weather_model: Literal["random"] = "random"
+    # Probability that a camera is working in a given ratchet.  Used only when camera_downtime is true: each camera
+    # is then lost for each ratchet independently with probability 1 - engineering_uptime_prob (exact engine).
     engineering_uptime_prob: float = 0.98
-    slew_len: float = 0.75  # minutes
-    cam_fail_rate: float = 0.0
-    cam_dead_time: float = 0.01  # seconds
+    camera_downtime: bool = False
+    slew_len: float = 0.75  # minutes; not read by the simulation (the reset is survey.reset_min)
+    cam_fail_rate: float = 0.0  # not read by the simulation
+    cam_dead_time: float = 0.01  # seconds; not read by the simulation
 
 
 @dataclasses.dataclass
@@ -89,8 +108,8 @@ class TelescopeUnit:
     # Effective collecting area of one telescope.
     collecting_area_cm2: float = 394.08138246630364  # cm^2
 
-    # RMS spot radius in microns, used as a Gaussian sigma by GaussianPSF (psf_model = "gaussian").
-    # 3.2 µm is a field-averaged Gaussian width consistent with the delivered image quality.
+    # Per-axis Gaussian sigma (microns) used by GaussianPSF (psf_model = "gaussian"); 3.2 µm is a field-averaged
+    # width consistent with the delivered image quality.
     spot_size: float = 3.2  # microns
 
     focal_length: float = 770.0  # mm
@@ -104,10 +123,15 @@ class TelescopeUnit:
 
     fullwell: int = 21657  # electrons
 
-    readnoise_variability: float = 0.10  # fractional camera-to-camera readnoise variation
-    dark_current_variability: float = 0.10  # fractional camera-to-camera dark current variation
+    # fractional camera-to-camera variation; not read by the simulation (ForwardMC's priors fix their own spread)
+    readnoise_variability: float = 0.10
+    dark_current_variability: float = 0.10
 
     throughput_loss: float = 1.0  # multiplicative degradation factor (0-1)
+    # Optional CSV (band, theta_deg, rel_illum) of the relative illumination (flat field) against field angle, 1 on
+    # axis.  The exact engine scales each covering pair's signal and sky by it at the pair's field angle (read noise
+    # and dark current are untouched), on top of the uniform throughput_loss.
+    relative_illumination_path: Optional[str] = None
 
     psf_model: str = "delivered"  # "delivered" (tabulated delivered optics, the default) or "gaussian"
     psf_fits_path: Optional[str] = DEFAULT_PSF_FITS
@@ -116,6 +140,35 @@ class TelescopeUnit:
     # changes with worse optics.
     ee50_profile_path: Optional[str] = None
     randomize_pixel_phase: bool = False
+    # Optional CSV (tel_id, band, psf_path) giving every OTA of the layout its own delivered-PSF table (exact engine
+    # only; see psf_assignment).  Each band must match the layout's band for that tel_id.  Unset: every OTA uses
+    # psf_fits_path.
+    psf_assignment_path: Optional[str] = None
+    # Signs taking the OTA frame's (along-ring, radial) gnomonic offsets to the tables' (X_MM, Y_MM) sensor axes.
+    psf_sensor_signs: List[int] = dataclasses.field(default_factory=lambda: [1, 1])
+    # Per-OTA sharpness tables, built once per assignment and reused while it and its PSF files are unchanged.
+    # Unset: <psf_assignment_path>.sharpness.npz.
+    psf_sharpness_cache: Optional[str] = None
+    # Image motion within one exposure (image_motion; exact engine with psf_assignment_path): chromatic refraction
+    # for the dcr_sed source, drift against refraction at tracking_rate ("optimal", "sidereal", or a multiple of
+    # sidereal), and mount jitter of RMS jitter_rms_arcsec per axis ("both" axes or "ra" only).  The per-OTA sharpness
+    # tables then carry the blur's major and minor RMS as two more axes.  Off: no blur.
+    image_motion: bool = False
+    tracking_rate: str = "optimal"
+    jitter_rms_arcsec: float = 0.3
+    jitter_axes: str = "both"
+    dcr_sed: str = "blackbody:5772"
+    # Per-subarray mount errors under image_motion, drawn once from mount_seed: the polar axis tilted by up to
+    # polar_align_max_arcsec (uniform over the disk), and platform flexure moving each telescope's pointing along
+    # RA over a track by up to flexure_edge_arcsec at the platform's east or west edge, linearly across it.
+    polar_align_max_arcsec: float = 15.0
+    flexure_edge_arcsec: float = 5.0
+    mount_seed: int = 0
+
+    def __post_init__(self) -> None:
+        """Check the PSF sensor signs on construction."""
+        if len(self.psf_sensor_signs) != 2 or any(s not in (1, -1) for s in self.psf_sensor_signs):
+            raise ConfigException(f"psf_sensor_signs must be two of +1/-1, got {self.psf_sensor_signs}.")
 
     @property
     def plate_scale(self) -> float:
@@ -208,7 +261,7 @@ class Survey:
     # HEALPix depth for the MOC footprint and simulation grid.
     # Both bands converge to <0.03 mag at sim_depth=9 (NSIDE=512,
     # ~47 arcmin² pixels).
-    # Use sim_depth=5 for fast quick-look sims (~3s/night).
+    # Use sim_depth=5 for fast quick-look sims.
     sim_depth: int = 9
 
     # Stamp size for photometry calculations

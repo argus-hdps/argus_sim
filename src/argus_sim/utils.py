@@ -23,12 +23,5 @@ class dotdict(dict):
     __delattr__ = dict.__delitem__
 
     def __dir__(self) -> list:
-        """List the keys of the dictionary as attributes.
-
-        Returns
-        -------
-        list
-            A list of keys in the dictionary.
-
-        """
+        """Expose the keys as attributes for tab completion."""
         return list(self.keys())

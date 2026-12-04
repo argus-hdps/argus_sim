@@ -46,20 +46,28 @@ LAYOUTS = {
     "A170r_1200": RingLayoutSpec(
         name="A170r_1200",
         filename="A170r_1200_telescopes.csv",
-        # az_deg is the station bearing; the footprint is at frame az + 180, compass az + 90
-        # (as array_arrangement's fov_hits_xyz and tracking_matrix place it).
-        az_offset_deg=90.0,
+        # az_deg is the station bearing (0 = east, 90 = south); the sight line points to bearing az + 180,
+        # i.e. compass azimuth az + 270 (see data/layouts/PROVENANCE.md).
+        az_offset_deg=270.0,
         fov_deg=(3.252897, 2.442494),
         description="canonical 1200-OTA layout, argus-hdps/array_arrangement 9206cc3",
-        # E/W mirror-antisymmetric alternation table at 5% balance
-        band_table="A170r_1200_bands_alt5_2026-09-23.csv",
+        # E/W mirror-antisymmetric alternation table at 5% balance, for compass azimuth = az_deg + 270
+        band_table="A170r_1200_bands_alt5_2026-11-06.csv",
     ),
     "A170r_1200-strips": RingLayoutSpec(
         name="A170r_1200-strips",
         filename="A170r_1200_telescopes.csv",
-        az_offset_deg=90.0,
+        az_offset_deg=270.0,
         fov_deg=(3.252897, 2.442494),
         description="A170r_1200 with the strip-rule band assignment (assign_filters), for comparison",
+    ),
+    "A170r_1200-b2r1": RingLayoutSpec(
+        name="A170r_1200-b2r1",
+        filename="A170r_1200_telescopes.csv",
+        az_offset_deg=270.0,
+        fov_deg=(3.252897, 2.442494),
+        description="A170r_1200 with a 2:1 beta:rho alternation table (800 beta / 400 rho), for comparison",
+        band_table="A170r_1200_bands_b2r1_2026-11-08.csv",
     ),
 }
 DEFAULT_LAYOUT = "A170r_1200"
@@ -74,7 +82,7 @@ def load_ring_layout(path: str | None = None) -> tbl.Table:
         A key of :data:`LAYOUTS`, a path to a layout file, or None for
         :data:`DEFAULT_LAYOUT`.  Files are array_arrangement CSVs
         (``tel_id,subarray,ring_n,az_n,az_deg,...``; compass azimuth is
-        ``az_deg + 90``, as array_arrangement projects it).
+        ``az_deg + 270``; see data/layouts/PROVENANCE.md).
 
     Returns
     -------
@@ -105,7 +113,7 @@ def load_ring_layout(path: str | None = None) -> tbl.Table:
     zen = data["zen_deg"].astype(float)
     az_file = data["az_deg"].astype(float)
     rot = np.zeros(len(zen))
-    az_offset = 90.0 if spec is None else spec.az_offset_deg
+    az_offset = 270.0 if spec is None else spec.az_offset_deg
 
     table = tbl.Table(
         {
@@ -261,8 +269,8 @@ def assign_filters(
     Parameters
     ----------
     cam_table : astropy.table.Table
-        Camera pointings table with ``alt_center``, ``az_center``, and
-        ``subarray_n`` columns.
+        Camera pointings table with ``alt_center`` and ``az_center``
+        columns.
     options : list[str]
         Filter names to cycle through across strips.
     cell_size : float
@@ -280,7 +288,7 @@ def assign_filters(
     sx = 1.0 / cell_size
     x = zd * np.sin(az_rad)
 
-    col_int = (x * sx).astype(int)
+    col_int = np.floor(x * sx).astype(int)
     cam_table["filter"] = [options[c % n] for c in col_int]
     return cam_table
 
@@ -301,7 +309,11 @@ def load_band_table(path: str) -> dict[int, str]:
 
 
 def table_applies(options: list[str]) -> bool:
-    """Return whether a two-class band table applies: it encodes a 1:1 split, so only a two-band equal cycle."""
+    """Return whether a two-class band table applies: only to a two-band equal cycle.
+
+    The cycle then only names the two bands; the table itself sets the split (1:1 for the default, 2:1 for
+    ``A170r_1200-b2r1``).
+    """
     names = list(dict.fromkeys(options))
     return len(names) == 2 and options.count(names[0]) == options.count(names[1])
 

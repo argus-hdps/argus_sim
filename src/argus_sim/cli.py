@@ -12,7 +12,7 @@ def main() -> None:
 
 @click.command("defaults", short_help="Write ArgusSim config with default settings to CWD")
 def defaults() -> None:
-    """Write the default configuration to ``argussim.toml`` in the current working directory.
+    """Write the default configuration to ``<run_name>.toml`` (``argussim.toml``) in the current working directory.
 
     Examples
     --------
@@ -47,3 +47,43 @@ def survey(args) -> None:
 
 
 main.add_command(survey)
+
+
+@click.command(
+    "survey-merge",
+    short_help="Merge the shards of a sharded survey run and summarise it",
+    context_settings={"ignore_unknown_options": True, "help_option_names": []},
+    add_help_option=False,
+)
+@click.argument("args", nargs=-1, type=click.UNPROCESSED)
+def survey_merge(args) -> None:
+    """Merge ``asim survey --shard K/N`` outputs; see ``asim survey-merge --help``.
+
+    Arguments are handled by :func:`argus_sim.survey_driver.build_merge_parser`.
+    """
+    from .survey_driver import merge
+
+    merge(list(args))
+
+
+main.add_command(survey_merge)
+
+
+@click.command(
+    "psf-tables",
+    short_help="Assign per-OTA PSF tables to a layout, or build a run's per-OTA sharpness cache",
+    context_settings={"ignore_unknown_options": True, "help_option_names": []},
+    add_help_option=False,
+)
+@click.argument("args", nargs=-1, type=click.UNPROCESSED)
+def psf_tables(args) -> None:
+    """``asim psf-tables make ...`` or ``asim psf-tables build``; see ``asim psf-tables --help``.
+
+    Arguments are handled by :func:`argus_sim.psf_assignment.main`.
+    """
+    from .psf_assignment import main as run
+
+    run(list(args))
+
+
+main.add_command(psf_tables)

@@ -17,24 +17,7 @@ from .grid_helper import grid_pointing
 
 
 class CradlePointing:
-    """A class to handle cradle pointings for a telescope array.
-
-    Parameters
-    ----------
-    long_axis_extent : u.Quantity[u.deg] | None, optional
-        The extent of the long axis in degrees. Default is None.
-    short_axis_extent : u.Quantity[u.deg] | None, optional
-        The extent of the short axis in degrees. Default is None.
-    short_axis_overlap : u.Quantity[u.deg] | None, optional
-        The overlap of the short axis in degrees. Default is None.
-    long_axis_overlap : u.Quantity[u.deg] | None, optional
-        The overlap of the long axis in degrees. Default is None.
-    contract_lon : bool, optional
-        Whether to contract the longitude. Default is False.
-    n_telescopes : int | None, optional
-        The number of telescopes. Default is None.
-
-    """
+    """Camera footprints of the array (ring layout or legacy grid) and their HEALPix sampling at a given time."""
 
     def __init__(
         self,
@@ -60,7 +43,7 @@ class CradlePointing:
         long_axis_overlap : u.Quantity[u.deg] | None, optional
             The overlap of the long axis in degrees. Default is None.
         contract_lon : bool, optional
-            Whether to contract the longitude. Default is False.
+            Scale each short-axis step by 1/cos(colatitude) (grid tiling only). Default False.
         n_telescopes : int | None, optional
             The number of telescopes. Default is None.
         tiling : str or None, optional
@@ -138,7 +121,8 @@ class CradlePointing:
             else:
                 if band_table:
                     self.log.info(
-                        f"Band table {band_table} is 1:1 only; cycle {c.filter_strategy.options} uses the strip rule."
+                        f"Band table {band_table} needs a two-band, equal-share cycle; "
+                        f"cycle {c.filter_strategy.options} uses the strip rule."
                     )
                 cam_pointings = assign_filters(cam_pointings, c.filter_strategy.options, cell_size)
                 self.band_assignment = f"strips:{cell_size:.6f}"
@@ -222,7 +206,15 @@ class CradlePointing:
             ],
         )
 
-        return out.group_by("healpix").groups.aggregate(np.mean)
+        # RA and az wrap at 360, and HEALPix cells straddle RA 0: average them as unit vectors.
+        for k in ("ra", "az"):
+            rad = np.radians(np.asarray(out[k], np.float64))
+            out[f"_{k}_sin"], out[f"_{k}_cos"] = np.sin(rad), np.cos(rad)
+        agg = out.group_by("healpix").groups.aggregate(np.mean)
+        for k in ("ra", "az"):
+            agg[k] = np.degrees(np.arctan2(agg[f"_{k}_sin"], agg[f"_{k}_cos"])) % 360.0
+            agg.remove_columns([f"_{k}_sin", f"_{k}_cos"])
+        return agg
 
     def _hpx_table_from_filter_maps(self, time: atime.Time) -> tbl.Table:
         """Sample the ratchet-time CIRS grid directly against the alt/az filter maps.
@@ -281,7 +273,7 @@ class CradlePointing:
         Returns
         -------
         u.Quantity
-            The total collecting area of the telescope array in square millimeters.
+            Total collecting area of the array, in m^2.
 
         """
         return (len(self.cam_pointings) * c.telescope.collecting_area).to("m^2")
@@ -293,7 +285,7 @@ class CradlePointing:
         Returns
         -------
         u.Quantity
-            The effective diameter of the telescope array in millimeters.
+            Diameter of a single aperture with the array's total collecting area, in m.
 
         """
         effective_diameter = 2 * np.sqrt(self.collecting_area / np.pi)

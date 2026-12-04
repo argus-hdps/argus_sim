@@ -19,9 +19,16 @@ from .observatory import (
     Observatory,
     observable_weather,
     pickering_airmass,
+    add_seeing,
+    enclosure_seeing_by_ratchet,
+    het_seeing_by_ratchet,
+    load_enclosure_seeing,
     seasonal_seeing_params,
+    seeing_wavelength_factor,
     seeing_at_airmass,
 )
+from .config import ConfigException
+from .psf_assignment import build_ota_sharpness, seeing_bracket
 from .spectral_sky import build_band_params, signal_throughput
 
 if TYPE_CHECKING:
@@ -95,10 +102,7 @@ def sharpness_at(table, field_angle_deg, seeing_arcsec) -> np.ndarray:
     se = np.atleast_1d(np.asarray(seeing_arcsec, np.float64))
     fa, se = np.broadcast_arrays(fa, se)
     ia = np.searchsorted((angles[1:] + angles[:-1]) / 2, fa) if len(angles) > 1 else np.zeros(fa.shape, int)
-    lg = np.log(grid)
-    ls = np.log(np.clip(se, grid[0], grid[-1]))
-    j = np.clip(np.searchsorted(lg, ls) - 1, 0, len(lg) - 2)
-    f = (ls - lg[j]) / (lg[j + 1] - lg[j])
+    j, f = seeing_bracket(grid, se)
     lS = np.log(S)
     return np.exp((1 - f) * lS[ia, j] + f * lS[ia, j + 1])
 
@@ -133,6 +137,15 @@ def solar_activity_by_ratchet(times: atime.Time, nights, seed=None) -> np.ndarra
     return out
 
 
+# Night-summary key of the two bands' matched flat-f_nu stack (Survey._exact_night_gather_combined).
+COMBINED_BAND = "comb"
+
+
+def _at(x, i):
+    """``x[i]`` for a per-ratchet array (the HET seeing series), else ``x``."""
+    return float(x[i]) if isinstance(x, np.ndarray) else x
+
+
 _worker_survey = None
 _worker_cradle = None
 
@@ -162,7 +175,7 @@ def _init_worker(cradle, config=None, sharpness_tables=None):
 
 
 def _process_ratchet_mp(args):
-    """Standalone function for multiprocessing."""
+    """Pool task: run one ratchet on this worker's Survey; returns (ratchet_num, result)."""
     (ratchet_num, t, band_params, seeing_mean, seeing_std, hpx_to_keep, rng_seed, n_dark, grid_tab, solar) = args
     result = _worker_survey._proc_ratchet(
         ratchet_num,
@@ -180,18 +193,28 @@ def _process_ratchet_mp(args):
     return (ratchet_num, result)
 
 
+def shard_ratchets(nights, k: int, n: int) -> np.ndarray:
+    """Ratchet indices of shard ``k`` of ``n``: a contiguous run of whole nights, about len(nights) / n ratchets.
+
+    ``nights`` is the night of every ratchet of the plan, in time order.  Shards 0..n-1 partition the plan.
+    """
+    nights = np.asarray(nights)
+    if not (0 <= k < n):
+        raise ValueError(f"shard {k} of {n}")
+    L = len(nights)
+    starts = np.flatnonzero(np.r_[True, nights[1:] != nights[:-1]])
+    cuts = [0] + [int(starts[j]) if j < len(starts) else L for j in np.searchsorted(starts, np.arange(1, n) * L / n)]
+    cuts = np.maximum.accumulate(np.array(cuts + [L]))
+    return np.arange(cuts[k], cuts[k + 1])
+
+
 class Survey:
     """Schedule-driven survey simulation.
 
-    Takes a concrete observing schedule (list of ratchet start times) and
-    computes limiting magnitude at every HEALPix pixel at every ratchet
-    using real ephemeris for sky brightness components.  Instrument
-    parameters are fixed from :class:`~argus_sim.config.Config`.
-
-    The output is a time-resolved depth map: one depth per HEALPix pixel
-    per ratchet over the full survey duration.  Use this to answer "given
-    this specific observing schedule and pointing strategy, what does the
-    survey achieve?"
+    Takes the ratchet schedule (:class:`~argus_sim.coverage_exact.Schedule`) and, with the exact engine
+    (default), writes per-ratchet epoch records on the HDPS tanseg/minipix grid, per-minipix run totals and
+    nightly summaries; with ``coverage = "moc"``, per-window HEALPix depth maps.  Sky brightness comes from
+    the real ephemeris; instrument parameters are fixed from :class:`~argus_sim.config.Config`.
 
     For uncertainty propagation over instrument parameters, see
     :class:`~argus_sim.forward_mc.ForwardMC`, which varies the instrument
@@ -206,7 +229,7 @@ class Survey:
         with_cradle: Optional[bool] = True,
         config: Config | None = None,
     ) -> None:
-        """Initialize the Survey object.
+        """Set up the site, instrument, throughput and PSF models from ``config``.
 
         Parameters
         ----------
@@ -215,25 +238,25 @@ class Survey:
         end : astropy.time.Time, optional
             Survey end time. Defaults to config value.
         with_cradle : bool, optional
-            Whether to build the CradlePointing grid. Default True.
+            Build the CradlePointing grid (MOC engine only). Default True.
         config : Config, optional
             Configuration object. Falls back to the global ``c`` singleton
             when not provided.
 
         """
+        from .provenance import capture_start_state
+
+        capture_start_state()  # the commit this run starts from, before any work (provenance.json records it)
         self.log = get_logger(__name__)
         cfg = config if config is not None else c
         self._config = cfg
 
-        if start is None:
-            self.start = atime.Time(cfg.survey.start_date, scale="utc")
-        if end is None:
-            self.end = atime.Time(cfg.survey.end_date, scale="utc")
+        self.start = atime.Time(start if start is not None else cfg.survey.start_date, scale="utc")
+        self.end = atime.Time(end if end is not None else cfg.survey.end_date, scale="utc")
 
         self.collecting_area = cfg.telescope.collecting_area
 
         self.hpx = ahpx.HEALPix(order="nested", nside=2**cfg.survey.sim_depth, frame="cirs")
-        self.basemap = np.zeros(self.hpx.npix)
 
         if with_cradle and cfg.survey.coverage == "moc":
             self.cradle = CradlePointing(contract_lon=True)
@@ -246,7 +269,9 @@ class Survey:
         )
         all_filters = {band: True for band in cfg.filter_strategy.options}
         tp_loss = cfg.telescope.throughput_loss
-        self.throughputs = SystemThroughput(throughput_loss=tp_loss, filters=all_filters)
+        self.throughputs = SystemThroughput(
+            throughput_loss=tp_loss, filters=all_filters, atmosphere_file=cfg.observatory.atmosphere_file
+        )
         self.ab = ABPhot(collecting_area=self.collecting_area, throughput_loss=tp_loss, throughput=self.throughputs)
 
         if cfg.telescope.psf_model == "delivered":
@@ -361,7 +386,9 @@ class Survey:
         log.debug(
             f"Assuming {n_exposures_per_ratchet} exposures per average ratchet (max {int(cfg.survey.ratchet_len / (exptime.value / 60))})."
         )
-        epochs = [t + i * exptime for i in range(n_exposures_per_ratchet)]
+        # t is the mid-time of the ratchet's exposures; the first exposure's mid-time is half the exposed span
+        # earlier, plus half an exposure
+        t_first_exposure = t - (n_exposures_per_ratchet * exptime.value / 2 - exptime.value / 2) * u.second
 
         if sun_alt > cfg.survey.min_sun_alt:
             log.debug(f"Sun too high: {sun_alt}, skipping ratchet.")
@@ -415,7 +442,8 @@ class Survey:
             # re-evaluates the sharpness per covering pair at the pair's own field angle from bkg_e.
             fa = random_field_angle(self.psf, rng)
             field_angle[sel] = fa
-            sharp = sharpness_at(tables[band], fa, seeing_at_airmass(seeing, airmass))
+            band_seeing = seeing * seeing_wavelength_factor(bp["lambda_eff_nm"], cfg.observatory.seeing_ref_wavelength_nm)
+            sharp = sharpness_at(tables[band], fa, seeing_at_airmass(band_seeing, airmass))
             bkg_e[sel] = (
                 cfg.telescope.readnoise**2
                 + cfg.telescope.dark_current * exptime.value
@@ -484,9 +512,9 @@ class Survey:
                 base_df,
                 f"{outdir}/ratchet_{ratchet_num:07d}.parquet",
                 {
-                    "epoch_start_mjd": str(epochs[0].mjd),
+                    "epoch_start_mjd": str(t_first_exposure.mjd),
                     "epoch_exptime_s": str(exptime.to_value(u.second)),
-                    "n_epochs": str(len(epochs)),
+                    "n_epochs": str(n_exposures_per_ratchet),
                 },
             )
 
@@ -500,7 +528,8 @@ class Survey:
             "masked": masked,
             "exptime_s": float(exptime.to_value(u.second)),
             "band": pixel_bands,
-            "n_epochs": len(epochs),
+            "n_epochs": n_exposures_per_ratchet,
+            "epoch_start_mjd": float(t_first_exposure.mjd),
             "moon_frac": float(illum_frac),
             "seeing": float(seeing),
             "transparency": float(transparency),
@@ -525,11 +554,15 @@ class Survey:
         seeing_std,
         band_zeropoints,
         solar=None,
+        subset=None,
     ):
         """Exact coverage on the HDPS tanseg/minipix grid (tanseg_coverage) with the CPU photometry chain.
 
         Single-process GPU path: the CPU pool is forked before CUDA is initialised and only computes
         photometry at covered tile centres; the main process owns the device, the geometry and the sums.
+        ``subset`` (sorted ratchet indices, whole nights) runs only those ratchets of the plan, keeping their
+        plan-wide indices, seeds and draws: one shard of a span (see :func:`shard_ratchets`).  The night's
+        quantiles are taken on the host in a background thread while the next night runs.
         """
         import json
         import os
@@ -539,10 +572,14 @@ class Survey:
         from .coverage_exact import Layout
         from .forward_mc import DEFAULT_RATCHET_PRIORS, transparency_prior
         from .skymap_shim import PANOPTES_COMMIT
+        from .provenance import capture_start_state
         from .tanseg_coverage import (
+            IVAR_CONVENTION,
+            IVAR_CONVENTION_KEY,
             MinipixAccumulator,
             RatchetPairs,
             TansegCoverage,
+            fast_unit,
             icrs_to_array_rotation,
             owned_mask,
             write_epoch_record,
@@ -554,9 +591,36 @@ class Survey:
         if solar is None:
             solar = np.full(len(t_first), cfg.observatory.solar_activity)
         tables = self.sharpness_tables()  # built before the fork and handed to every worker
+        layout = Layout.from_config(config=cfg)
+        # Per-OTA tables (psf_assignment_path) replace the per-band ones for the covering pairs; the workers' per-row
+        # photometry keeps the per-band tables.  Built (or read from the cache) before CUDA is initialised.
+        ota_tab = (
+            build_ota_sharpness(cfg, layout, SEEING_TABLE_ARCSEC, PIXEL_PHASES)
+            if cfg.telescope.psf_assignment_path
+            else None
+        )
+        signs = np.asarray(cfg.telescope.psf_sensor_signs, np.float64) * cfg.telescope.focal_length
+        # Image motion within an exposure (chromatic refraction, drift against refraction and the mount's own
+        # polar tilt and platform flexure, jitter): a blur per covering pair from its sky position and OTA, looked
+        # up on the per-OTA tables' blur axes.
+        motion = None
+        if cfg.telescope.image_motion:
+            if ota_tab is None:
+                raise ConfigException("image_motion needs psf_assignment_path (the per-OTA tables carry the blur).")
+            from .image_motion import ImageMotion
+
+            motion = ImageMotion.from_config(cfg, layout)
+        # Relative illumination (flat field) against field angle: scales each covering pair's signal and sky.
+        illum = None
+        if cfg.telescope.relative_illumination_path:
+            from .throughput import illuminate, load_relative_illumination, relative_illumination_at
+
+            illum = load_relative_illumination(cfg.telescope.relative_illumination_path)
+        unit = fast_unit(cfg.survey.base_cadence_s, cfg.survey.fast_cadence_s)
+        summarizer = None
         pool = mp.Pool(cfg.nproc, initializer=_init_worker, initargs=(None, cfg, tables), maxtasksperchild=200)
         try:
-            eng = TansegCoverage(Layout.from_config(), backend="auto")
+            eng = TansegCoverage(layout, backend="auto", config=cfg)
             xp = eng.xp
             gpu = {"peak_used": 0, "total": None}
 
@@ -573,17 +637,32 @@ class Survey:
             acc = MinipixAccumulator(eng, outdir)
             owned = owned_mask(eng.tanseg_id, xp)
             h = (lambda a: a.get()) if xp is not np else (lambda a: np.asarray(a))
-            nights_out, n_done, n_total = [], 0, len(t_first)
+            order = np.arange(len(t_first)) if subset is None else np.asarray(subset, int)
+            nights_out, n_done, n_total = [], 0, len(order)
             current_night = None
             night_moon, night_fast, night_atm = [], [], []
+            from concurrent.futures import ThreadPoolExecutor
+
+            # the night's host-side quantiles run here while the main thread goes on with the next night
+            summarizer = ThreadPoolExecutor(max_workers=1)
+            night_queue = []  # (night, summary without the quantiles, future of the quantiles), in night order
+
+            def drain(keep):
+                while len(night_queue) > keep or (night_queue and night_queue[0][2].done()):
+                    night, rest, fut = night_queue.pop(0)
+                    summary = {**fut.result(), **rest}
+                    nights_out.append(summary)
+                    self.log.info(
+                        f"Night {night}: " + ", ".join(f"{k} {v}" for k, v in summary.items() if "median" in k)
+                    )
 
             def finish_night(night):
                 import time as _time
 
                 t0 = _time.time()
-                summary = self._exact_night_summary(eng, acc, owned, band_zeropoints)
+                host = self._exact_night_gather(eng, acc, owned, band_zeropoints)
                 t1 = _time.time()
-                summary.update(acc.end_night(night, owned))
+                summary = acc.end_night(night, owned)
                 if xp is not np:  # hand cached blocks back so later nights and library temporaries have room
                     xp.get_default_memory_pool().free_all_blocks()
                 self.log.info(f"Night {night} summary {t1 - t0:.1f} s, flush {_time.time() - t1:.1f} s.")
@@ -604,21 +683,22 @@ class Survey:
                     summary["transparency_median"] = float(np.median(a[:, 1]))
                     summary["solar_activity"] = float(a[0, 2])
                     summary["moon_masked_pairs"] = int(a[:, 3].sum())
+                    summary["camera_ratchets_down"] = int(a[:, 4].sum())
                 night_moon.clear()
                 night_fast.clear()
                 night_atm.clear()
                 sample_gpu()
                 summary["gpu_device_used_peak_bytes"] = int(gpu["peak_used"])
-                nights_out.append(summary)
-                self.log.info(f"Night {night}: " + ", ".join(f"{k} {v}" for k, v in summary.items() if "median" in k))
+                night_queue.append((night, summary, summarizer.submit(self._exact_night_quantiles, host)))
+                drain(keep=1)
 
             batch = max(2, 2 * cfg.nproc)
             for s0 in range(0, n_total, batch):
-                idx = list(range(s0, min(s0 + batch, n_total)))
+                idx = [int(i) for i in order[s0 : s0 + batch]]
                 pending, tasks = {}, []
                 for i in idx:
-                    p = eng.pairs(icrs_to_array_rotation(t_first[i], float(theta_first[i])))
-                    R0 = xp.asarray(icrs_to_array_rotation(t_mid[i], 0.0))  # true sky alt/az for the photometry
+                    p = eng.pairs(icrs_to_array_rotation(t_first[i], float(theta_first[i]), cfg))
+                    R0 = xp.asarray(icrs_to_array_rotation(t_mid[i], 0.0, cfg))  # true sky alt/az for the photometry
                     fb, pb = eng.ota_band[p.full_ota], eng.ota_band[p.part_ota]
                     rows_b, alt, az, filt = {}, [], [], []
                     for b, band in enumerate(eng.bands):
@@ -633,14 +713,19 @@ class Survey:
                     grid_tab = tbl.Table(
                         {"alt": np.concatenate(alt), "az": np.concatenate(az), "filter": np.concatenate(filt)}
                     )
-                    pending[i] = (p, rows_b, icrs_to_array_rotation(t_first[i], float(theta_first[i])))
+                    pending[i] = (
+                        p,
+                        rows_b,
+                        icrs_to_array_rotation(t_first[i], float(theta_first[i]), cfg),
+                        (grid_tab["alt"].data, grid_tab["az"].data),
+                    )
                     tasks.append(
                         (
                             i,
                             t_mid[i],
                             band_params,
-                            seeing_mean,
-                            seeing_std,
+                            _at(seeing_mean, i),
+                            _at(seeing_std, i),
                             None,
                             int(seeds[i]),
                             int(n_dark[i]),
@@ -653,7 +738,7 @@ class Survey:
                     if current_night is not None and nights[i] != current_night:
                         finish_night(current_night)
                     current_night = nights[i]
-                    p, rows_b, R = pending.pop(i)
+                    p, rows_b, R, (alt_all, az_all) = pending.pop(i)
                     if res is None:
                         continue
                     # Per (tile, band) row from the worker: background variance of one exposure per pixel, full-
@@ -673,6 +758,17 @@ class Survey:
                     mt = xp.asarray(masked_tile)
                     kf, kp = ~mt[p.full_row], ~mt[p.part_row]
                     n_masked = int(h((~kf).sum())) + int(h((~kp).sum()))
+                    # camera downtime: each camera is lost for this ratchet with probability 1 - uptime, drawn from
+                    # the ratchet's own seed (shard-safe); its pairs are dropped like moon-masked ones
+                    if cfg.uptime.camera_downtime:
+                        up = np.random.default_rng([int(seeds[i]), 7919]).random(len(eng.ota_band)) < (
+                            cfg.uptime.engineering_uptime_prob
+                        )
+                        n_down_ota = int((~up).sum())
+                        up = xp.asarray(up)
+                        kf, kp = kf & up[p.full_ota], kp & up[p.part_ota]
+                    else:
+                        n_down_ota = 0
                     p = RatchetPairs(
                         full_row=p.full_row[kf],
                         full_ota=p.full_ota[kf],
@@ -681,34 +777,76 @@ class Survey:
                         part_mask=p.part_mask[kp],
                         n_tiles_in_view=p.n_tiles_in_view,
                     )
-                    # Full-system weight per covering pair: T^2 x sharpness / B, the sharpness at the
-                    # pair's own field angle in its OTA and at the seeing at the tile's airmass (zenith draw x X^0.6).
-                    fa_full, fa_part = (h(a) for a in eng.pair_field_angles(p, R))
+                    # Full-system weight per covering pair: T^2 x sharpness / B, with T and B scaled by the relative
+                    # illumination at the pair's field angle, and the sharpness at that field angle in its OTA and at
+                    # seeing x (lambda/ref)^-0.2 x X^0.6.
+                    # With per-OTA tables: on the pair's OTA's own table, at its sensor position (mm).
+                    if ota_tab is None:
+                        fa_full, fa_part = (h(a) for a in eng.pair_field_angles(p, R))
+                    else:
+                        (fa_full, xf, yf), (fa_part, xq, yq) = (
+                            tuple(h(a) for a in side) for side in eng.pair_field_angles(p, R, sensor=True)
+                        )
+                        sensor = ((xf * signs[0], yf * signs[1]), (xq * signs[0], yq * signs[1]))
+                        otas = (h(p.full_ota), h(p.part_ota))
                     fb, pb = h(eng.ota_band[p.full_ota]), h(eng.ota_band[p.part_ota])
                     fr_h, pr_h = h(p.full_row), h(p.part_row)
                     pair_noise = (np.full(len(fr_h), np.nan), np.full(len(pr_h), np.nan))
                     pair_tp = (np.full(len(fr_h), np.nan), np.full(len(pr_h), np.nan))
                     pair_X = (np.full(len(fr_h), np.nan), np.full(len(pr_h), np.nan))
+                    if motion is not None:
+                        pair_blur = tuple((np.full(len(r), np.nan), np.full(len(r), np.nan)) for r in (fr_h, pr_h))
                     inv = {}
                     for b, (rb_h, sl) in seg_of.items():
                         band = eng.bands[b]
                         B, T, X = bkg_all[sl], tp_all[sl], X_all[sl]
-                        seeing_row = seeing_at_airmass(res["seeing"], X)
+                        seeing_row = seeing_at_airmass(
+                            res["seeing"]
+                            * seeing_wavelength_factor(
+                                band_params[band]["lambda_eff_nm"], cfg.observatory.seeing_ref_wavelength_nm
+                            ),
+                            X,
+                        )
                         ws = []
                         for k, (rows_p, sel_b, fa) in enumerate(((fr_h, fb == b, fa_full), (pr_h, pb == b, fa_part))):
                             pos = np.searchsorted(rb_h, rows_p[sel_b])
-                            sh_ = sharpness_at(tables[band], fa[sel_b], seeing_row[pos])
-                            ok = B[pos] > 0
-                            w = np.where(ok, T[pos] ** 2 * sh_ / np.where(ok, B[pos], 1.0), 0.0)
-                            pair_noise[k][sel_b] = np.sqrt(B[pos] / sh_)
-                            pair_tp[k][sel_b] = T[pos]
+                            if ota_tab is None:
+                                sh_ = sharpness_at(tables[band], fa[sel_b], seeing_row[pos])
+                            else:
+                                sx, sy = sensor[k]
+                                bl = (
+                                    (None, None)
+                                    if motion is None
+                                    else motion.sigmas(
+                                        band,
+                                        alt_all[sl][pos],
+                                        az_all[sl][pos],
+                                        float(res["exptime_s"]),
+                                        otas[k][sel_b],
+                                    )
+                                )
+                                sh_ = ota_tab.lookup(
+                                    otas[k][sel_b], fa[sel_b], sx[sel_b], sy[sel_b], seeing_row[pos], *bl
+                                )
+                                if motion is not None:
+                                    pair_blur[k][0][sel_b], pair_blur[k][1][sel_b] = bl
+                            Bp, Tp = B[pos], T[pos]
+                            if illum is not None:  # signal and sky scale with the flat; read noise and dark do not
+                                floor = cfg.telescope.readnoise**2 + cfg.telescope.dark_current * float(
+                                    res["exptime_s"]
+                                )
+                                Bp, Tp = illuminate(Bp, Tp, relative_illumination_at(illum, band, fa[sel_b]), floor)
+                            ok = Bp > 0
+                            w = np.where(ok, Tp**2 * sh_ / np.where(ok, Bp, 1.0), 0.0)
+                            pair_noise[k][sel_b] = np.sqrt(Bp / sh_)
+                            pair_tp[k][sel_b] = Tp
                             pair_X[k][sel_b] = X[pos]
                             ws.append(xp.asarray(w))
                         inv[b] = tuple(ws)
                     fast = res["exptime_s"] < cfg.survey.base_cadence_s
                     night_moon.append(float(res.get("moon_frac", np.nan)))
                     night_fast.append(bool(fast))
-                    night_atm.append((res["seeing"], res["transparency"], res["solar_activity"], n_masked))
+                    night_atm.append((res["seeing"], res["transparency"], res["solar_activity"], n_masked, n_down_ota))
                     acc.add(p, inv, int(res["n_epochs"]), fast=fast)
                     write_epoch_record(
                         os.path.join(outdir, "epochs", f"ratchet_{i:07d}.npz"),
@@ -729,13 +867,24 @@ class Survey:
                             solar_activity=float(res["solar_activity"]),
                             field_angle=np.concatenate([fa_full, fa_part]).astype(np.float32),
                             airmass=np.concatenate(pair_X).astype(np.float32),
+                            **(
+                                {}
+                                if motion is None
+                                else dict(
+                                    blur_major=np.concatenate([pair_blur[0][0], pair_blur[1][0]]).astype(np.float32),
+                                    blur_minor=np.concatenate([pair_blur[0][1], pair_blur[1][1]]).astype(np.float32),
+                                )
+                            ),
                         ),
                     )
                 sample_gpu()
                 self.log.info(f"Progress: {n_done}/{n_total} ratchets ({100 * n_done / n_total:.1f}%)")
             if current_night is not None:
                 finish_night(current_night)
+            drain(keep=0)
         finally:
+            if summarizer is not None:
+                summarizer.shutdown(wait=True, cancel_futures=True)
             pool.close()
             pool.join()
         manifest = {
@@ -744,14 +893,57 @@ class Survey:
             "tessellation": f"HDPS tanseg/minipix via skymap_shim (panoptes {PANOPTES_COMMIT})",
             "bands": eng.bands,
             "n_ratchets": int(n_total),
+            "ratchets": None if subset is None else [int(order[0]), int(order[-1])],
             "band_zeropoints": band_zeropoints,
             "depth_convention": (
-                "full system: exact eta(X) (optics x QE x atmosphere^X under the filter) x grey transparency draw; "
-                "PSF sharpness per covering pair at its field angle and at seeing x X^0.6; moon-masked tiles dropped"
+                "full system: signal throughput eta(X) (optics x QE x atmosphere^X under the filter) x grey "
+                "transparency draw x relative illumination V(field angle), V also scaling the sky part of the "
+                "background variance (read noise and dark unscaled); PSF sharpness per covering pair at its field "
+                "angle and at seeing x (lambda / ref)^-0.2 x X^0.6, the seeing being the site draw (HET: plus "
+                "enclosure seeing, summed as FWHM^(5/3)), convolved with the image-motion blur when enabled; "
+                "cameras down per ratchet with probability 1 - uptime when camera downtime is on; moon-masked tiles "
+                "dropped; limit from the optimal-weight (background-only) sum, without source shot noise"
             ),
+            IVAR_CONVENTION_KEY: dict(IVAR_CONVENTION),
+            "fast_unit": int(unit),
+            "cadence": {
+                "base_cadence_s": cfg.survey.base_cadence_s,
+                "fast_cadence_s": cfg.survey.fast_cadence_s,
+                "highspeed_start_moonfrac": cfg.survey.highspeed_start_moonfrac,
+                "skip_fast_cadence": cfg.survey.skip_fast_cadence,
+                "ratchet_len_min": cfg.survey.ratchet_len,
+                "reset_min": cfg.survey.reset_min,
+                "min_sun_alt_deg": cfg.survey.min_sun_alt,
+                "fraction_of_ratchets_to_run": cfg.survey.fraction_of_ratchets_to_run,
+            },
+            "min_moon_sep_deg": cfg.survey.min_moon_sep,
+            "detection_snr": cfg.survey.detection_snr,
+            "git_start": capture_start_state(),
             "psf_model": cfg.telescope.psf_model,
             "psf_fits_path": cfg.telescope.psf_fits_path,
             "ee50_profile_path": cfg.telescope.ee50_profile_path,
+            "psf_assignment_path": cfg.telescope.psf_assignment_path,
+            "psf_sensor_signs": list(cfg.telescope.psf_sensor_signs),
+            "psf_sharpness_key": None if ota_tab is None else ota_tab.key,
+            "image_motion": None if motion is None else motion.manifest(),
+            "seeing": {
+                "model": cfg.observatory.seeing_model if cfg.observatory.seasonal_seeing else "fixed",
+                "tau_min": cfg.observatory.seeing_tau_min,
+                "ref_wavelength_nm": cfg.observatory.seeing_ref_wavelength_nm,
+                "lambda_eff_nm": {b: band_params[b]["lambda_eff_nm"] for b in band_params},
+                "enclosure_seeing_path": cfg.observatory.enclosure_seeing_path,
+                "enclosure_seeing_clip_arcsec": cfg.observatory.enclosure_seeing_clip_arcsec,
+            },
+            "atmosphere_file": os.path.basename(self.throughputs.atmosphere_file),
+            "camera_downtime": (
+                {"uptime_prob": cfg.uptime.engineering_uptime_prob} if cfg.uptime.camera_downtime else None
+            ),
+            "relative_illumination": None
+            if illum is None
+            else {
+                "path": cfg.telescope.relative_illumination_path,
+                **{b: [t.tolist(), v.tolist()] for b, (t, v) in illum.items()},
+            },
             "transparency_prior": {
                 "dist": transparency_prior(DEFAULT_RATCHET_PRIORS).dist,
                 **transparency_prior(DEFAULT_RATCHET_PRIORS).params,
@@ -771,7 +963,11 @@ class Survey:
 
         Full-system limiting magnitude median / p16 / p84, and n_obs (all, base-cadence, fast-cadence).
         """
-        from .tanseg_coverage import FAST_UNIT
+        return self._exact_night_quantiles(self._exact_night_gather(eng, acc, owned, band_zeropoints, chunk))
+
+    def _exact_night_gather(self, eng, acc, owned, band_zeropoints, chunk: int = 4096) -> dict:
+        """Copy the night's per-minipix limiting magnitude and n_obs per band (covered, owned) to the host."""
+        from .tanseg_coverage import signal_rate
 
         cfg = self._config
         xp = eng.xp
@@ -785,11 +981,16 @@ class Survey:
                 r = rows[s : s + chunk]
                 iv = acc.ivar[b, r].astype(xp.float64)
                 n60 = acc.nobs[b, r].astype(xp.float64)
-                n1 = acc.fast_units[b, r].astype(xp.float64) * FAST_UNIT if acc.fast_units is not None else 0.0 * n60
+                n1 = (
+                    acc.fast_units[b, r].astype(xp.float64) * acc.fast_unit
+                    if acc.fast_units is not None
+                    else 0.0 * n60
+                )
                 n = n60 + n1
                 ok = (iv > 0) & (n > 0) & owned[r]
-                exp_per = (n60 * cfg.survey.base_cadence_s + n1 * cfg.survey.fast_cadence_s)[ok] / n[ok]
-                rate = cfg.survey.detection_snr / xp.sqrt(iv[ok]) / exp_per / qe
+                rate = signal_rate(
+                    iv[ok], n60[ok], n1[ok], cfg.survey.detection_snr, qe, acc.base_s, acc.fast_s, scaled=True, xp=xp
+                )
                 # quantiles on the host: a device sort of ~10^8 values needs memory outside CuPy's pool
                 mag = (-2.5 * xp.log10(rate / zp)).astype(xp.float32)
                 mags.append(mag.get() if xp is not np else mag)
@@ -799,6 +1000,71 @@ class Survey:
                 b1 = (n1 if not isinstance(n1, float) else 0.0 * n60)[ok].astype(xp.float32)
                 nobs60.append(b60.get() if xp is not np else b60)
                 nobs1.append(b1.get() if xp is not np else b1)
+            out[band] = (mags, nobs, nobs60, nobs1)
+        if len(eng.bands) == 2:
+            out[COMBINED_BAND] = self._exact_night_gather_combined(eng, acc, owned, band_zeropoints, rows, chunk)
+        return out
+
+    def _exact_night_gather_combined(self, eng, acc, owned, band_zeropoints, rows, chunk: int = 4096):
+        """Both bands' matched stack per minipix for a flat-f_nu (AB colour 0) source.
+
+        SNR^2 adds over the bands, so the combined limit is m = 1.25 log10(sum_b 10^(0.8 m_b)) over the bands that
+        cover the minipix (one band alone gives that band's limit).  Minipixes covered in either band count.
+        """
+        from .tanseg_coverage import signal_rate
+
+        cfg = self._config
+        xp = eng.xp
+        mags, nobs, nobs60, nobs1 = [], [], [], []
+        for s in range(0, len(rows), chunk):
+            r = rows[s : s + chunk]
+            acc_sum = xp.zeros((len(r), acc.ivar.shape[-1]), xp.float64)
+            n_all, n60_all, n1_all = (xp.zeros_like(acc_sum) for _ in range(3))
+            for b, band in enumerate(eng.bands):
+                zp = band_zeropoints[band]["zp_photons_per_sec"]
+                qe = band_zeropoints[band]["band_qe"]
+                iv = acc.ivar[b, r].astype(xp.float64)
+                n60 = acc.nobs[b, r].astype(xp.float64)
+                n1 = (
+                    acc.fast_units[b, r].astype(xp.float64) * acc.fast_unit
+                    if acc.fast_units is not None
+                    else 0.0 * n60
+                )
+                n = n60 + n1
+                ok = (iv > 0) & (n > 0)
+                rate = signal_rate(
+                    xp.where(ok, iv, 1.0),
+                    n60,
+                    n1,
+                    cfg.survey.detection_snr,
+                    qe,
+                    acc.base_s,
+                    acc.fast_s,
+                    scaled=True,
+                    xp=xp,
+                )
+                m = -2.5 * xp.log10(rate / zp)
+                acc_sum += xp.where(ok, 10.0 ** (0.8 * m), 0.0)
+                n_all += xp.where(ok, n, 0.0)
+                n60_all += xp.where(ok, n60, 0.0)
+                n1_all += xp.where(ok, n1, 0.0)
+            ok = (acc_sum > 0) & owned[r]
+            mag = (1.25 * xp.log10(acc_sum[ok])).astype(xp.float32)
+            for lst, v in ((mags, mag), (nobs, n_all[ok]), (nobs60, n60_all[ok]), (nobs1, n1_all[ok])):
+                v = v.astype(xp.float32)
+                lst.append(v.get() if xp is not np else v)
+        return (mags, nobs, nobs60, nobs1)
+
+    @staticmethod
+    def _exact_night_quantiles(gathered: dict) -> dict:
+        """Median / p16 / p84 limiting magnitude and n_obs per band from :meth:`_exact_night_gather` (host only).
+
+        Includes the combined flat-f_nu stack of both bands as band ``COMBINED_BAND`` when gathered.
+        """
+        from .tanseg_coverage import MINIPIX_AREA_DEG2
+
+        out = {}
+        for band, (mags, nobs, nobs60, nobs1) in gathered.items():
             m = np.concatenate(mags) if mags else np.zeros(0, np.float32)
             n = np.concatenate(nobs) if nobs else np.zeros(0, np.float32)
             if len(m) == 0:
@@ -807,6 +1073,11 @@ class Survey:
             out.update(
                 {
                     f"{band}_n_minipix": int(len(m)),
+                    **(
+                        {f"{band}_area_deg2": float(len(m) * MINIPIX_AREA_DEG2)}
+                        if band == COMBINED_BAND
+                        else {}
+                    ),
                     f"{band}_median_limmag": q[1],
                     f"{band}_p16_limmag": q[0],
                     f"{band}_p84_limmag": q[2],
@@ -818,8 +1089,12 @@ class Survey:
             )
         return out
 
-    def run(self, seed=None):
-        """Run the survey simulation."""
+    def run(self, seed=None, shard=None):
+        """Run the survey simulation.
+
+        ``shard = (k, n)`` runs only shard k of n of the plan (exact coverage): whole nights, every ratchet with
+        the seed and draws it has in the full run; :mod:`argus_sim.survey_driver` merges the shards.
+        """
         cfg = self._config
         rng = np.random.default_rng(seed)
         # Ratchets follow the exact schedule: ratchet_len-minute blocks on UTC boundaries,
@@ -936,6 +1211,7 @@ class Survey:
             output_dir=cfg.output.output_dir,
             mjds=mjd_map,
             band_zeropoints=band_zeropoints,
+            ratchet_len_min=cfg.survey.ratchet_len,
         )
 
         ratchet_seeds = rng.integers(0, 2**63, size=len(ratchet_start_list))
@@ -947,7 +1223,37 @@ class Survey:
             raise ValueError(
                 f"survey.solar_activity_prior must be 'epoch' or 'fixed', not {cfg.survey.solar_activity_prior!r}"
             )
+        # HET seeing: the zenith FWHM of every ratchet is fixed up front (per-night generators, shard-safe) and handed
+        # to the workers as a zero-spread lognormal, so draw_atmosphere still consumes its normal deviate and the
+        # transparency draws match the Barker model's.
+        if cfg.observatory.seasonal_seeing and cfg.observatory.seeing_model == "het":
+            seeing_mean = het_seeing_by_ratchet(
+                ratchet_mid_list, nights, seed=seed, tau_min=cfg.observatory.seeing_tau_min
+            )
+            seeing_std = np.zeros(len(seeing_mean))
+            if cfg.observatory.enclosure_seeing_path:
+                enc = enclosure_seeing_by_ratchet(
+                    load_enclosure_seeing(cfg.observatory.enclosure_seeing_path),
+                    len(seeing_mean),
+                    ratchet_seeds,
+                    cfg.observatory.enclosure_seeing_clip_arcsec,
+                )
+                seeing_mean = add_seeing(seeing_mean, enc)
+        elif cfg.observatory.enclosure_seeing_path:
+            raise ValueError("observatory.enclosure_seeing_path needs observatory.seeing_model = 'het'")
+        if cfg.observatory.seeing_model not in ("barker", "het"):
+            raise ValueError(f"observatory.seeing_model must be 'barker' or 'het', not {cfg.observatory.seeing_model!r}")
         if cfg.survey.coverage == "exact":
+            subset = None
+            if shard is not None:
+                subset = shard_ratchets(nights, *shard)
+                if len(subset) == 0:
+                    n_nights = len(np.unique(nights))
+                    raise ValueError(
+                        f"shard {shard[0]} of {shard[1]} has no nights: the plan has {n_nights} observed nights "
+                        f"({len(nights)} ratchets), split into whole nights of about len / {shard[1]} ratchets each; "
+                        "use fewer shards"
+                    )
             return self._run_exact(
                 ratchet_start_list,
                 ratchet_mid_list,
@@ -960,16 +1266,23 @@ class Survey:
                 seeing_std,
                 band_zeropoints,
                 solar=solar,
+                subset=subset,
             )
+        if shard is not None:
+            raise ValueError("shards need survey.coverage = 'exact'")
         if cfg.survey.coverage != "moc":
             raise ValueError(f"survey.coverage must be 'exact' or 'moc', not {cfg.survey.coverage!r}")
+        if cfg.telescope.relative_illumination_path:
+            raise ValueError("relative_illumination_path needs the exact engine (survey.coverage = 'exact').")
+        if cfg.telescope.psf_assignment_path:
+            raise ValueError("telescope.psf_assignment_path needs survey.coverage = 'exact'")
         args = [
             (
                 ratchet_num,
                 t,
                 band_params,
-                seeing_mean,
-                seeing_std,
+                _at(seeing_mean, i),
+                _at(seeing_std, i),
                 hpx_to_keep,
                 int(ratchet_seeds[i]),
                 int(n_dark[i]),

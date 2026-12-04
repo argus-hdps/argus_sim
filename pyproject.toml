@@ -60,6 +60,8 @@ gpu = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# the long whole-footprint integration checks run with `pytest -m slow` (or `-m ""` for everything)
+addopts = "-m 'not slow'"
 markers = [
     "slow: marks tests as slow-running",
     "gpu: marks tests requiring GPU/CUDA",

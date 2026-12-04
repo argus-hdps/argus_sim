@@ -4,7 +4,7 @@ Maps post-culled ratchet numbers to window IDs at each configured
 cadence level (ratchet, hour, night, season).  Window IDs are contiguous
 integers starting from 0, assigned in chronological order.
 
-The CadenceAccumulator class ingests per-ratchet DataFrames and
+The CadenceAccumulator class ingests per-ratchet result dicts (Survey._proc_ratchet) and
 accumulates background-only inverse-variance depth into HealSparse
 recarray maps, one per cadence window.
 """
@@ -22,17 +22,21 @@ import healsparse as hsp
 import numpy as np
 import numpy.typing as npt
 
-from .provenance import git_state, write_provenance
+from .provenance import capture_start_state, write_provenance
 
 if TYPE_CHECKING:
     from .ab_system import ABPhot
 
 
+# inv_bkg_noise_sq_sum: sum of n T^2 / sigma_bkg^2.  inv_var_t2_sum: sum of n t^2 T^2 / sigma_bkg^2 (s^2), from
+# which the threshold rate is snr / sqrt(inv_var_t2_sum) / band_qe for any mix of exposure times.  Maps written
+# before inv_var_t2_sum existed are read with the count-weighted mean exposure time (biased where cadences mix).
 DEPTH_DTYPE = np.dtype(
     [
         ("inv_bkg_noise_sq_sum", np.float64),
         ("n_obs", np.int32),
         ("exptime_s", np.float64),
+        ("inv_var_t2_sum", np.float64),
     ]
 )
 
@@ -63,8 +67,8 @@ def build_window_registry(
     mjds : array-like of float
         MJD timestamp for each ratchet, same length as ratchet_nums.
     nights : array-like of int
-        Night index for each ratchet (from the sun-altitude grouping
-        in Survey.run), same length as ratchet_nums.
+        Night index for each ratchet (local noon to local noon,
+        Survey.run), same length as ratchet_nums.
     cadence_levels : list of str
         Cadence levels to compute, e.g. ["hour", "night", "season"].
 
@@ -95,8 +99,7 @@ def build_window_registry(
             raw_keys = np.floor(mjds / width).astype(np.int64)
 
         unique_keys, inverse = np.unique(raw_keys, return_inverse=True)
-        # inverse already maps each element to a contiguous 0..N-1 range
-        # because np.unique returns sorted unique values
+        # np.unique is sorted, so inverse is already 0..N-1 in time order
         registry[level] = {int(r): int(inverse[i]) for i, r in enumerate(ratchet_nums)}
 
     return registry
@@ -109,9 +112,11 @@ def _extract_signal_rate(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Extract pixels and detection-threshold photon rates from a depth map.
 
-    Shared computation for both limmag conversion functions: reads valid
-    pixels, inverts accumulated inverse-variance to coadd noise, and
-    converts the electron-level signal to a per-second photon rate.
+    Shared computation for both limmag conversion functions.  The rate is
+    snr / sqrt(sum n t^2 T^2 / sigma^2) / band_qe from ``inv_var_t2_sum``; pixels
+    without it (older maps, or maps built by hand) use
+    snr / sqrt(inv_bkg_noise_sq_sum) / (exptime_s / n_obs) / band_qe, which is
+    biased where a pixel mixes exposure times.
 
     Returns
     -------
@@ -124,13 +129,27 @@ def _extract_signal_rate(
     """
     pixels = depth_map.valid_pixels
     vals = depth_map.get_values_pix(pixels)
+    qe = _qe_as_float(band_qe)
 
-    coadd_noise = 1.0 / np.sqrt(vals["inv_bkg_noise_sq_sum"])
-    signal_electrons = snr * coadd_noise
-    exptime_per_obs = vals["exptime_s"] / vals["n_obs"]
-    signal_photons_per_sec = signal_electrons / exptime_per_obs / _qe_as_float(band_qe)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        exptime_per_obs = vals["exptime_s"] / vals["n_obs"]
+        legacy = snr / np.sqrt(vals["inv_bkg_noise_sq_sum"]) / exptime_per_obs / qe
+        if "inv_var_t2_sum" not in (vals.dtype.names or ()):
+            _log().warning(
+                "Depth map without inv_var_t2_sum (written before it existed): read with the mean exposure time, "
+                "biased where a pixel mixes exposure times."
+            )
+            return pixels, legacy
+        t2 = vals["inv_var_t2_sum"]
+        signal_photons_per_sec = np.where(t2 > 0, snr / np.sqrt(np.where(t2 > 0, t2, 1.0)) / qe, legacy)
 
     return pixels, signal_photons_per_sec
+
+
+def _log():
+    from . import get_logger
+
+    return get_logger(__name__)
 
 
 def _qe_as_float(band_qe: float | u.Quantity) -> float:
@@ -200,9 +219,8 @@ def limmag_from_map_zp(
 ) -> np.ndarray:
     """Convert a depth map to limiting magnitudes using stored zero-points.
 
-    Unlike ``limmag_from_map``, this function does not require an ABPhot
-    instance, only the scalar zero-point and QE values stored in the
-    cadence manifest.
+    As ``limmag_from_map``, but from the scalar zero point and QE stored
+    in the cadence manifest (no ABPhot).
 
     Parameters
     ----------
@@ -248,11 +266,13 @@ def _accumulate_into_map(
     inv_bkg_noise_sq: np.ndarray,
     exptime_s: np.ndarray,
     counts: np.ndarray | None = None,
+    inv_var_t2: np.ndarray | None = None,
 ) -> None:
     """Add inverse-variance contributions to an existing depth map in place.
 
     For pixels already in the map the values are summed; for new pixels
-    the contributions are inserted directly.
+    the contributions are inserted directly.  ``inv_var_t2`` (sum of
+    n t^2 T^2 / sigma^2) defaults to zero.
     """
     if len(pixels) == 0:
         return
@@ -279,26 +299,14 @@ def _accumulate_into_map(
         existing["exptime_s"] + exptime_s,
         exptime_s,
     )
+    if inv_var_t2 is None:
+        inv_var_t2 = np.zeros(len(pixels))
+    vals["inv_var_t2_sum"] = np.where(existing_valid, existing["inv_var_t2_sum"] + inv_var_t2, inv_var_t2)
     hsmap.update_values_pix(pixels, vals)
 
 
 class CadenceAccumulator:
-    """Accumulates background-only inverse-variance depth per cadence window.
-
-    Parameters
-    ----------
-    window_registry : dict[str, dict[int, int]]
-        From :func:`build_window_registry`.  Maps cadence level -> ratchet_num -> window_id.
-    cadence_levels : list of str
-        Cadence levels to accumulate (must be keys in *window_registry*).
-    nside_sparse : int
-        HEALPix NSIDE for the output HealSparse maps.
-    output_dir : str
-        Directory where .hsp files and cadence_manifest.json are written.
-    mjds : dict[int, float] | None
-        Optional mapping of ratchet_num -> MJD, used for manifest metadata.
-
-    """
+    """Accumulates background-only inverse-variance depth per cadence window."""
 
     def __init__(
         self,
@@ -309,6 +317,7 @@ class CadenceAccumulator:
         mjds: Dict[int, float] | None = None,
         band_zeropoints: Dict[str, Dict[str, float]] | None = None,
         config_fingerprint: str | None = None,
+        ratchet_len_min: float | None = None,
     ) -> None:
         """Initialize accumulator from a pre-built window registry.
 
@@ -331,6 +340,8 @@ class CadenceAccumulator:
         config_fingerprint : str, optional
             Opaque hash identifying the simulation configuration, stored
             in the manifest provenance block for reproducibility.
+        ratchet_len_min : float, optional
+            Ratchet length (minutes), recorded in ``provenance.json``.
 
         """
         self._registry = window_registry
@@ -340,15 +351,15 @@ class CadenceAccumulator:
         self._mjds = mjds or {}
         self._band_zeropoints = band_zeropoints or {}
         self._config_fingerprint = config_fingerprint
+        self._ratchet_len_min = ratchet_len_min
 
         # {level: {window_id: {band: HealSparseMap}}}
         self._maps: Dict[str, Dict[int, Dict[str, hsp.HealSparseMap]]] = {level: {} for level in cadence_levels}
 
-        # Track which ratchets have been ingested or skipped per level,
-        # grouped by window_id, so finalize knows when a window is complete.
+        # Ratchets ingested or skipped, per level; a window flushes once all of its ratchets are in.
         self._ingested: Dict[str, Set[int]] = {level: set() for level in cadence_levels}
 
-        # Per-window MJD tracking for the manifest
+        # window -> ratchet MJDs (mjd_min/max in the manifest)
         self._window_mjds: Dict[str, Dict[int, List[float]]] = {level: defaultdict(list) for level in cadence_levels}
 
         # Invert registry: level -> window_id -> {ratchet_nums}
@@ -359,7 +370,6 @@ class CadenceAccumulator:
                 inverted[window_id].add(ratchet_num)
             self._ratchets_per_window[level] = dict(inverted)
 
-        # Tracking for already-flushed windows
         self._flushed: Dict[str, Set[int]] = {level: set() for level in cadence_levels}
         self._flushed_meta: Dict[str, List[Dict[str, Any]]] = {level: [] for level in cadence_levels}
 
@@ -485,18 +495,20 @@ class CadenceAccumulator:
             np.add.at(agg_inv, inverse, binv)
             np.add.at(agg_exp, inverse, bexp)
             np.add.at(agg_counts, inverse, 1)
+            agg_t2 = agg_inv * float(data["exptime_s"]) ** 2  # one exposure time per ratchet
 
             if n_epochs != 1:
                 agg_inv *= n_epochs
                 agg_exp *= n_epochs
                 agg_counts *= n_epochs
+                agg_t2 *= n_epochs
 
             for level in self._levels:
                 window_id = self._registry[level].get(ratchet_num)
                 if window_id is None:
                     continue
                 hsmap = self._get_or_create_map(level, window_id, band)
-                _accumulate_into_map(hsmap, unique_pix.astype(np.int64), agg_inv, agg_exp, agg_counts)
+                _accumulate_into_map(hsmap, unique_pix.astype(np.int64), agg_inv, agg_exp, agg_counts, agg_t2)
                 self._ingested[level].add(ratchet_num)
                 if mjd is not None:
                     self._window_mjds[level][window_id].append(mjd)
@@ -506,8 +518,8 @@ class CadenceAccumulator:
     def skip(self, ratchet_num: int) -> None:
         """Mark a ratchet as processed without contributing data.
 
-        This is used for ratchets that returned None (e.g., bright time
-        or sun too high) so that finalize can correctly determine when
+        This is used for ratchets that returned None (bright time with
+        survey.skip_fast_cadence, or the Sun too high) so that finalize can correctly determine when
         all ratchets in a window have been processed.
         """
         for level in self._levels:
@@ -535,8 +547,10 @@ class CadenceAccumulator:
         provenance: Dict[str, Any] = {
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "zeropoint_assumptions": (
-                "Above-atmosphere AB photon rates; no atmospheric extinction applied (airmass=0 equivalent)"
+                "Zero points are above-atmosphere AB photon rates; extinction, optics and QE enter through the "
+                "signal_tp weights"
             ),
+            "depth_field": "inv_var_t2_sum: sum of n t^2 T^2 / sigma_bkg^2; limit snr / sqrt(it) / band_qe",
         }
         try:
             from . import __version__
@@ -544,7 +558,7 @@ class CadenceAccumulator:
             provenance["argus_sim_version"] = __version__
         except Exception:
             pass
-        git = git_state()
+        git = capture_start_state()
         if git["git_hash"] is not None:
             provenance["git_hash"] = git["git_hash_short"]
             provenance["git_hash_full"] = git["git_hash"]
@@ -552,7 +566,10 @@ class CadenceAccumulator:
         if self._config_fingerprint is not None:
             provenance["config_fingerprint"] = self._config_fingerprint
 
-        write_provenance(self._output_dir, "survey", {"config_fingerprint": self._config_fingerprint})
+        extra = {"config_fingerprint": self._config_fingerprint}
+        if self._ratchet_len_min is not None:
+            extra["ratchet_len"] = float(self._ratchet_len_min)
+        write_provenance(self._output_dir, "survey", extra)
 
         manifest: Dict[str, Any] = {
             "provenance": provenance,

@@ -1,4 +1,4 @@
-"""System throughput: QE, filter bandpasses, and first-order atmospheric extinction."""
+"""System throughput: QE, filters, optics efficiency, zenith atmospheric transmission, relative illumination."""
 
 from importlib.resources import files
 from pathlib import Path
@@ -37,7 +37,7 @@ OPTICS_EFFICIENCY: Dict[str, float] = {
 
 
 class SystemThroughput:
-    """A class to handle the system throughput for a telescope system.
+    """Filter, optics, QE and zenith-atmosphere curves on a common 300-1000 nm grid (and its frequency mirror).
 
     Parameters
     ----------
@@ -45,6 +45,9 @@ class SystemThroughput:
         The directory containing throughput data files. Default is None.
     throughput_loss : float, optional
         Multiplicative degradation of the optics efficiency. Default is 1.0.
+    atmosphere_file : str, optional
+        Zenith transmission file (in ``throughputs_dir`` unless absolute).  Default: the configuration's
+        ``observatory.atmosphere_file``.
     filters : Dict[str, bool], optional
         Dictionary specifying which filters to include. Keys are filter names,
         values are booleans. Default enables all filters.
@@ -62,8 +65,8 @@ class SystemThroughput:
         The filter responses as a function of wavelength.
     freq : astropy.units.Quantity
         The frequency array.
-    qe_freq : numpy.ndarray
-        The quantum efficiency as a function of frequency.
+    qe_freq : astropy.units.Quantity
+        The quantum efficiency (electron / photon) as a function of frequency.
     filt_freq : dotdict
         The filter responses as a function of frequency.
 
@@ -74,12 +77,12 @@ class SystemThroughput:
         throughputs_dir: Optional[str] = None,
         throughput_loss: float = 1.0,
         filters: Optional[Dict[str, bool]] = None,
+        atmosphere_file: Optional[str] = None,
     ) -> None:
         """Initialize the SystemThroughput object."""
         if throughputs_dir is None:
             throughputs_dir = str(files("argus_sim").joinpath("data", "throughputs"))
 
-        # Filter specs: file, x_col, y_col, x_scale, y_scale
         filter_files = {
             "beta": {"file": "argus_beta_ct446.csv", "x_col": "wav_nm", "y_col": "T", "x_scale": 1, "y_scale": 1},
             "rho": {"file": "argus_rho_ct699.csv", "x_col": "wav_nm", "y_col": "T", "x_scale": 1, "y_scale": 1},
@@ -87,7 +90,6 @@ class SystemThroughput:
             "sqm": {"file": "Cameras_SQM.CM500.dat", "x_col": "col1", "y_col": "col2", "x_scale": 1 / 10, "y_scale": 1},
         }
 
-        # If no filters specified, enable all. If filters specified, default to False
         if filters is None:
             self.active_filters = {name: True for name in filter_files}
         else:
@@ -101,13 +103,27 @@ class SystemThroughput:
 
         tp_dir = Path(throughputs_dir)
         qe = asc.read(str(tp_dir / "imx455_qe.csv"))
-        modtran = asc.read(str(tp_dir / "pachon_modtran_atm_aerosols.txt"))
+        if atmosphere_file is None:  # the run's configuration (observatory.atmosphere_file)
+            from . import c as run_config  # not astropy.constants (``c`` in this module)
+
+            atmosphere_file = getattr(getattr(run_config, "observatory", None), "atmosphere_file", None)
+        atm_path = Path(atmosphere_file or "mcdonald_physical_atm.txt")
+        if not atm_path.is_absolute():
+            atm_path = tp_dir / atm_path
+        self.atmosphere_file = str(atm_path)
+        modtran = asc.read(str(atm_path))
 
         qe.sort("col1")
         modtran.sort("Wavelength(nm)")
 
         qe_interp = sint.CubicSpline(qe["col1"], qe["col2"])
-        modtran_interp = sint.CubicSpline(modtran["Wavelength(nm)"], modtran["Throughput(0-1)"])
+        # linear: a spline overshoots T = 1 next to the resolved molecular bands
+        atm_x = np.asarray(modtran["Wavelength(nm)"], float)
+        atm_y = np.asarray(modtran["Throughput(0-1)"], float)
+
+        def modtran_interp(x):
+            return np.interp(np.asarray(x, float), atm_x, atm_y)
+
 
         # 300-1000 nm grid; the frequency grid runs the other way
         wavs = np.linspace(300, 1000, 10000) * u.nm
@@ -157,3 +173,35 @@ class SystemThroughput:
     def as_callable(x, y):
         """Create a cubic spline interpolation of the throughput function."""
         return sint.CubicSpline(x, y, extrapolate=False)
+
+
+def load_relative_illumination(path: str) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Read a relative-illumination CSV (``band, theta_deg, rel_illum``): per band, field angles and values, sorted."""
+    import csv
+
+    rows: dict[str, list[tuple[float, float]]] = {}
+    with open(path) as f:
+        for rec in csv.DictReader(f):
+            v = float(rec["rel_illum"])
+            if not 0.0 < v <= 1.5:
+                raise ValueError(f"{path}: rel_illum {v} out of range")
+            rows.setdefault(rec["band"].strip(), []).append((float(rec["theta_deg"]), v))
+    return {b: (np.array([p[0] for p in sorted(r)]), np.array([p[1] for p in sorted(r)])) for b, r in rows.items()}
+
+
+def relative_illumination_at(table: dict[str, tuple[np.ndarray, np.ndarray]], band: str, theta_deg) -> np.ndarray:
+    """Relative illumination of ``band`` at field angles ``theta_deg``: linear in angle, held flat beyond the ends."""
+    if band not in table:
+        raise ValueError(f"relative illumination has no band {band!r}")
+    th, v = table[band]
+    return np.interp(np.asarray(theta_deg, np.float64), th, v)
+
+
+def illuminate(bkg_var, signal_tp, rel_illum, floor_var):
+    """Background variance and signal throughput of a pair at relative illumination ``rel_illum``.
+
+    The sky part of the per-pixel variance (``bkg_var - floor_var``; the floor is read noise squared plus dark) and
+    the signal scale with the illumination; the floor does not.
+    """
+    v = np.asarray(rel_illum, np.float64)
+    return floor_var + v * (np.asarray(bkg_var, np.float64) - floor_var), v * np.asarray(signal_tp, np.float64)

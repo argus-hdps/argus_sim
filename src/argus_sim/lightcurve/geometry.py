@@ -1,14 +1,15 @@
 """Pair geometry recomputed from the frozen OTA frames and ratchet rotations.
 
 The survey records, per (tile, OTA) pair, the minipixes the OTA covers (partial pairs), their number, the pair's
-field angle and the tile's airmass. All four follow from the ratchet's ICRS-to-array rotation and the OTA's frame,
-so the visit store keeps the rotations and recomputes them.
+field angle and the tile's airmass. All four follow from the ratchet's ICRS-to-array rotations (first exposure for
+coverage and field angle, mid-ratchet for airmass) and the OTA's frame, so the visit store keeps the rotations and
+recomputes them.
 
 A tile's minipix centres lie on a regular 64 x 64 grid of standard coordinates (xi, eta) on the tile's tangent
 plane, and each OTA field edge is a great circle, which is a straight line on that plane. The covered minipixes of
 one grid row are therefore one run of consecutive columns. ``row_runs`` finds that run per row from five linear
 inequalities, which costs 64 rows per pair instead of 4096 minipixes. Grid points where an inequality is within
-rounding of zero are tested one by one with the survey's own test (``TansegCoverage.pairs``).
+rounding of zero are tested one by one with ``Geometry.inside``, the point test of ``TansegCoverage.pairs``.
 """
 
 from __future__ import annotations
@@ -149,7 +150,7 @@ def row_runs(
         if flat.any():
             f = np.flatnonzero(flat)
             hi[act[f]] = np.where(A[f] >= 0, -1, hi[act[f]])
-        # grid points whose form value is within rounding of zero: the survey's own test decides them
+        # grid points whose form value is within rounding of zero: the point test (Geometry.inside) decides them
         k = np.rint(x)
         near = (np.abs(x - k) * np.abs(B)[:, None] < EDGE_EPS) & (k >= 0) & (k < GRID) & ~flat[:, None]
         if near.any():
@@ -162,7 +163,7 @@ def row_runs(
 
 
 def _settle_edges(geom, Tn, En, Nn, ota, lo, hi, edge_pts) -> None:
-    """Decide grid points that lie on an OTA edge to rounding with the survey's own point test."""
+    """Decide grid points that lie on an OTA edge to rounding with Geometry.inside."""
     p = np.concatenate([e[0] for e in edge_pts])
     j = np.concatenate([e[1] for e in edge_pts])
     i = np.concatenate([e[2] for e in edge_pts])
@@ -225,10 +226,15 @@ def airmass(R_mid: np.ndarray, T: np.ndarray) -> np.ndarray:
     return pickering_airmass(np.degrees(np.arcsin(np.clip(V[:, 2], -1.0, 1.0))))
 
 
-def throughput(table: dict, band: np.ndarray, X: np.ndarray, transparency: np.ndarray) -> np.ndarray:
-    """Return the full-system signal throughput signal_throughput(band, X) x transparency.
+def throughput(
+    table: dict, band: np.ndarray, X: np.ndarray, transparency: np.ndarray, field_angle: np.ndarray | None = None
+) -> np.ndarray:
+    """Return the full-system signal throughput signal_throughput(band, X) x transparency [x V(band, field_angle)].
 
-    ``table`` holds ``airmass`` (the grid) and ``log_tp`` (one list per band index), from ``index.json``.
+    ``table`` holds ``airmass`` (the grid) and ``log_tp`` (one list per band index), from ``index.json``, and, for a
+    run with a relative-illumination curve, ``relative_illumination`` ({"theta_deg", "rel_illum"}, one list per
+    band index): the pair's throughput is then also scaled by the curve at its field angle (deg), as the run scales
+    it, and ``field_angle`` is required.
     """
     grid = np.asarray(table["airmass"], np.float64)
     out = np.empty(len(X), np.float64)
@@ -236,6 +242,15 @@ def throughput(table: dict, band: np.ndarray, X: np.ndarray, transparency: np.nd
         sel = band == b
         if sel.any():
             out[sel] = np.exp(np.interp(np.asarray(X, np.float64)[sel], grid, np.asarray(logt, np.float64)))
+    ri = table.get("relative_illumination")
+    if ri is not None:
+        if field_angle is None:
+            raise ValueError("This store's throughput includes relative illumination; pass field_angle.")
+        fa = np.asarray(field_angle, np.float64)
+        for b, (th, v) in enumerate(zip(ri["theta_deg"], ri["rel_illum"])):
+            sel = band == b
+            if sel.any():
+                out[sel] *= np.interp(fa[sel], np.asarray(th, np.float64), np.asarray(v, np.float64))
     return out * transparency
 
 

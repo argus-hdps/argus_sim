@@ -6,6 +6,7 @@ the environment variable ARGUS_LC_RUN (for example the output of ``asim survey -
 package (see conftest.py).
 """
 
+import json
 import os
 
 import astropy.table as tbl
@@ -200,16 +201,25 @@ def _covered_points(n, seed=0):
 
 @needs_run
 def test_visits_reproduce_the_surveys_own_totals(run):
-    """Sum of n_frames * T^2/sigma^2 over a point's visits == total_ivar; frame counts == total_nobs / fast units."""
+    """Sum of n_frames * T^2/sigma^2 over a point's visits == total_ivar; frame counts == total_nobs / fast units.
+
+    For ivar_convention version 2 each weight also carries (t / 60 s)^2.
+    """
     ivar = np.load(os.path.join(RUN, "minipix", "total_ivar.npy"), mmap_mode="r")
     nobs = np.load(os.path.join(RUN, "minipix", "total_nobs.npy"), mmap_mode="r")
     fpath = os.path.join(RUN, "minipix", "total_fast_units.npy")
     fast = np.load(fpath, mmap_mode="r") if os.path.isfile(fpath) else None
+    from argus_sim.tanseg_coverage import run_ivar_convention
+
+    with open(os.path.join(RUN, "exact_manifest.json")) as f:
+        scaled, _ = run_ivar_convention(json.load(f))
     for ra, dec, r, mp in _covered_points(25):
         vis = run.visits(ra, dec)
         for b, band in enumerate(run.bands):
             v = vis[vis["band"] == band]
             w = np.asarray(v["n_frames"]) * np.asarray(v["throughput"]) ** 2 / np.asarray(v["sigma_bkg_e"]) ** 2
+            if scaled:  # ivar_convention 2: each exposure's weight carries (t / t_base)^2, (1/60)^2 for 1-s frames
+                w = w * (np.asarray(v["exptime_s"]) / 60.0) ** 2
             np.testing.assert_allclose(w.sum(), ivar[b, r, mp], rtol=1e-4, atol=1e-12)
             base = int(np.sum(np.asarray(v["n_frames"])[np.asarray(v["exptime_s"]) == 60.0]))
             assert base == int(nobs[b, r, mp])

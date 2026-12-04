@@ -34,6 +34,25 @@ from argus_sim.forward_mc import (
 )
 from argus_sim.spectral_sky import build_band_params
 
+# The Gaussian PSF is built on a stamp_size / stamp_resolution grid: at the config's 0.01 that is a 2800^2 stamp
+# and ~5 s per with_seeing() call.  At 0.05 a call takes ~0.15 s and depths move by < 0.01 mag, which none of the
+# tests below resolves (they compare runs that share one PSF model, or check signs and 1.25 log10(2) at 0.03).
+FAST_STAMP_RES = 0.05
+
+
+@pytest.fixture(scope="module")
+def base_run(tmp_path_factory):
+    """One base-mode ForwardMC run (default delivered PSF, 2 samples, seed 42) shared by the structural tests."""
+    out = tmp_path_factory.mktemp("base_run")
+    mc = ForwardMC(
+        Config(sim_version="test"),
+        sample_priors=[],
+        output_dir=str(out),
+        cadence_windows=("1min", "1hour", "1night"),
+    )
+    mc.run(n_samples=2, seed=42)
+    return mc, out
+
 
 class TestPrior:
     def test_normal_draw_is_finite(self):
@@ -371,6 +390,7 @@ class TestForwardMC:
 
         cfg = Config(sim_version="test")
         cfg.telescope.psf_model = "gaussian"  # deterministic PSF; the delivered default draws pixel phases
+        cfg.survey.stamp_resolution = FAST_STAMP_RES
         cfg.observatory.seeing_std = 0.0
         cfg.observatory.seasonal_seeing = False  # the seasonal table carries its own spread; this test wants zero
 
@@ -384,6 +404,7 @@ class TestForwardMC:
             sample_priors=[],
             ratchet_priors=zero_ratchet_priors,
             output_dir=str(tmp_path),
+            lunar_mode="dark",
         )
         results = mc.run(n_samples=2, seed=42)
 
@@ -404,13 +425,13 @@ class TestForwardMC:
         )
         psf_model = GaussianPSF(
             stamp_size=cfg.survey.stamp_size,
-            stamp_resolution=cfg.survey.stamp_resolution,
+            stamp_resolution=FAST_STAMP_RES,
             plate_scale=cfg.telescope.plate_scale,
             pixel_size=cfg.telescope.pixel_size,
             rms_spot_size=cfg.telescope.spot_size,
         )
         band_params = build_band_params(set(cfg.filter_strategy.options), throughputs, ab)
-        grid = build_ratchet_grid()
+        grid = build_ratchet_grid(lunar_mode="dark")
 
         dr = evaluate_single_image_depth(
             obs=obs,
@@ -532,8 +553,15 @@ class TestBandOrderDeterminism:
         for options in (["beta", "rho", "beta", "rho"], ["rho", "beta", "rho", "beta"]):
             cfg = Config(sim_version="test")
             cfg.telescope.psf_model = "gaussian"  # deterministic PSF; the delivered default draws pixel phases
+            cfg.survey.stamp_resolution = FAST_STAMP_RES
             cfg.filter_strategy.options = options
-            mc = ForwardMC(cfg, sample_priors=[], output_dir=str(tmp_path / options[0]), cadence_windows=("1night",))
+            mc = ForwardMC(
+                cfg,
+                sample_priors=[],
+                output_dir=str(tmp_path / options[0]),
+                cadence_windows=("1night",),
+                lunar_mode="dark",  # the per-band RNG order is the same on any grid
+            )
             out.append(mc.run(n_samples=1, seed=5)[0])
         assert out[0].median_depth == out[1].median_depth
         assert out[0].cadence_depths == out[1].cadence_depths
@@ -571,16 +599,8 @@ class TestBandShares:
 class TestCadenceDepths:
     """Integration tests for cadence depth evaluation."""
 
-    def test_cadence_depths_populated_in_mc_run(self, tmp_path):
-        cfg = Config(sim_version="test")
-        mc = ForwardMC(
-            cfg,
-            sample_priors=[],
-            output_dir=str(tmp_path),
-            cadence_windows=("1min", "1hour", "1night"),
-        )
-        results = mc.run(n_samples=1, seed=42)
-        r = results[0]
+    def test_cadence_depths_populated_in_mc_run(self, base_run):
+        r = base_run[0].results[0]
 
         assert len(r.cadence_depths) == 3
         for window in ("1min", "1hour", "1night"):
@@ -597,6 +617,7 @@ class TestCadenceDepths:
         for label, options in (("single", ["beta"]), ("alternating", ["beta", "rho", "beta", "rho"])):
             cfg = Config(sim_version="test")
             cfg.telescope.psf_model = "gaussian"  # deterministic PSF; the delivered default draws pixel phases
+            cfg.survey.stamp_resolution = FAST_STAMP_RES
             cfg.filter_strategy.options = options
             mc = ForwardMC(
                 cfg,
@@ -631,6 +652,7 @@ class TestCadenceDepths:
             sample_priors=[],
             output_dir=str(tmp_path / f"seed_{seed}"),
             cadence_windows=("1min", "1hour", "1night"),
+            lunar_mode="dark",  # monotonicity in N_eff does not need the Moon; base_run covers the base grid
         )
         results = mc.run(n_samples=1, seed=seed)
         r = results[0]
@@ -652,30 +674,14 @@ class TestCadenceDepths:
                 f"readnoise={cfg.telescope.readnoise:.2f})"
             )
 
-    def test_single_exposure_cadence_matches_median_depth(self, tmp_path):
+    def test_single_exposure_cadence_matches_median_depth(self, base_run):
         """The '1min' cadence window (coadd_n=1) should match single-exposure depth."""
-        cfg = Config(sim_version="test")
-        mc = ForwardMC(
-            cfg,
-            sample_priors=[],
-            output_dir=str(tmp_path),
-            cadence_windows=("1min",),
-        )
-        results = mc.run(n_samples=1, seed=42)
-        r = results[0]
+        for r in base_run[0].results:
+            for band in r.median_depth:
+                assert r.cadence_depths["1min"][band] == pytest.approx(r.median_depth[band], abs=1e-6)
 
-        for band in r.median_depth:
-            assert r.cadence_depths["1min"][band] == pytest.approx(r.median_depth[band], abs=1e-6)
-
-    def test_cadence_depths_in_dataframe(self, tmp_path):
-        cfg = Config(sim_version="test")
-        mc = ForwardMC(
-            cfg,
-            sample_priors=[],
-            output_dir=str(tmp_path),
-            cadence_windows=("1min", "1night"),
-        )
-        mc.run(n_samples=2, seed=42)
+    def test_cadence_depths_in_dataframe(self, base_run):
+        mc = base_run[0]
         df = mc.to_dataframe()
 
         bands = list(mc.results[0].median_depth.keys())
@@ -683,31 +689,19 @@ class TestCadenceDepths:
             assert f"cadence_1min_{band}" in df.columns
             assert f"cadence_1night_{band}" in df.columns
 
-    def test_provenance_written_next_to_results(self, tmp_path):
+    def test_provenance_written_next_to_results(self, base_run):
         import json
 
-        cfg = Config(sim_version="test")
-        mc = ForwardMC(cfg, sample_priors=[], output_dir=str(tmp_path), cadence_windows=("1night",))
-        mc.run(n_samples=1, seed=1)
-        prov = json.loads((tmp_path / "provenance.json").read_text())
+        prov = json.loads((base_run[1] / "provenance.json").read_text())
         assert prov["product"] == "forward_mc"
-        assert prov["n_samples"] == 1
+        assert prov["n_samples"] == 2
         assert len(prov["git_hash"]) == 40
         assert isinstance(prov["git_dirty"], bool)
 
-    def test_cadence_depths_in_saved_json(self, tmp_path):
+    def test_cadence_depths_in_saved_json(self, base_run):
         import json
 
-        cfg = Config(sim_version="test")
-        mc = ForwardMC(
-            cfg,
-            sample_priors=[],
-            output_dir=str(tmp_path),
-            cadence_windows=("1min", "1night"),
-        )
-        mc.run(n_samples=1, seed=42)
-
-        with open(tmp_path / "mc_results.json") as f:
+        with open(base_run[1] / "mc_results.json") as f:
             data = json.load(f)
 
         assert "cadence_depths" in data[0]
@@ -737,7 +731,7 @@ class TestCadenceDepths:
         )
         psf_model = GaussianPSF(
             stamp_size=cfg.survey.stamp_size,
-            stamp_resolution=cfg.survey.stamp_resolution,
+            stamp_resolution=FAST_STAMP_RES,
             plate_scale=cfg.telescope.plate_scale,
             pixel_size=cfg.telescope.pixel_size,
             rms_spot_size=cfg.telescope.spot_size,
@@ -795,7 +789,7 @@ class TestSaturationMagnitude:
         )
         psf_model = GaussianPSF(
             stamp_size=cfg.survey.stamp_size,
-            stamp_resolution=cfg.survey.stamp_resolution,
+            stamp_resolution=FAST_STAMP_RES,
             plate_scale=cfg.telescope.plate_scale,
             pixel_size=cfg.telescope.pixel_size,
             rms_spot_size=cfg.telescope.spot_size,
@@ -846,16 +840,9 @@ class TestSaturationMagnitude:
                     f"limmag ({dr.single_depths[band]:.2f}) for {band}"
                 )
 
-    def test_sat_mag_in_mc_run(self, tmp_path):
+    def test_sat_mag_in_mc_run(self, base_run):
         """ForwardMC results include median_sat_mag per band."""
-        cfg = Config(sim_version="test")
-        mc = ForwardMC(
-            cfg,
-            sample_priors=[],
-            output_dir=str(tmp_path),
-        )
-        results = mc.run(n_samples=1, seed=42)
-        r = results[0]
+        r = base_run[0].results[0]
 
         assert hasattr(r, "median_sat_mag")
         assert len(r.median_sat_mag) > 0
@@ -900,6 +887,7 @@ class TestTrackingElongation:
             output_dir=str(tmp_path / "no_elong"),
             cadence_windows=("1min",),
             max_tracking_elongation=0.0,
+            lunar_mode="dark",
         )
         mc_with_elong = ForwardMC(
             cfg,
@@ -907,6 +895,7 @@ class TestTrackingElongation:
             output_dir=str(tmp_path / "with_elong"),
             cadence_windows=("1min",),
             max_tracking_elongation=5.0,
+            lunar_mode="dark",
         )
 
         results_no = mc_no_elong.run(n_samples=1, seed=42)
@@ -926,6 +915,7 @@ class TestTrackingElongation:
             output_dir=str(tmp_path),
             cadence_windows=("1min",),
             max_tracking_elongation=2.0,
+            lunar_mode="dark",
         )
         results = mc.run(n_samples=1, seed=42)
         theta = results[0].theta
@@ -935,18 +925,12 @@ class TestTrackingElongation:
         assert has_elongation, "tracking_elongation not in theta"
         assert has_angle, "tracking_angle not in theta"
 
-    def test_zero_max_elongation_draws_zero(self, tmp_path):
-        """When max_tracking_elongation=0, all elongation draws are 0."""
-        cfg = Config(sim_version="test")
-        mc = ForwardMC(
-            cfg,
-            sample_priors=[],
-            output_dir=str(tmp_path),
-            cadence_windows=("1min",),
-            max_tracking_elongation=0.0,
-        )
-        results = mc.run(n_samples=1, seed=42)
-        theta = results[0].theta
+    def test_zero_max_elongation_draws_zero(self, base_run):
+        """When max_tracking_elongation=0 (the default, as in base_run), all elongation draws are 0."""
+        mc = base_run[0]
+        assert mc._max_tracking_elongation == 0.0
+        theta = mc.results[0].theta
+        assert any("tracking_elongation" in k for k in theta)
 
         for k, v in theta.items():
             if "tracking_elongation" in k:
@@ -1269,3 +1253,18 @@ class TestBlockDuty:
         assert prov["duty_model"] == "block" and prov["filter_cycle"] == ["beta", "rho", "beta", "rho"]
         with pytest.raises(ValueError):
             ForwardMC(cfg, sample_priors=[], output_dir=str(tmp_path), duty_model="cells")
+
+
+def test_delivered_psf_field_draws_are_seeded(tmp_path):
+    """With the delivered PSF the field-position draws come from the MC's seed: two runs agree exactly."""
+    runs = []
+    for k in range(2):
+        mc = ForwardMC(
+            Config(sim_version="test"),
+            sample_priors=[],
+            output_dir=str(tmp_path / f"r{k}"),
+            cadence_windows=("1min",),
+        )
+        runs.append(mc.run(n_samples=1, seed=7)[0])
+    assert runs[0].ratchet_depths == runs[1].ratchet_depths
+    assert runs[0].theta == runs[1].theta

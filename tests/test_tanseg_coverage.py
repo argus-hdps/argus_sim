@@ -38,6 +38,7 @@ def ratchet():
 
 @pytest.fixture(scope="module")
 def engine(layout):
+    """The whole-footprint engine: ~2 min of pairs() + several min of owned_mask on CPU; only the slow closure test."""
     return TansegCoverage(layout, backend="auto")
 
 
@@ -45,6 +46,21 @@ def engine(layout):
 def one(engine, ratchet):
     t, th, _ = ratchet
     return engine.pairs(icrs_to_array_rotation(t, th))
+
+
+# pairs() is row-independent: a dec band of tiles gives exactly the full engine's pairs for those rows
+BAND = (28.0, 32.0)
+
+
+@pytest.fixture(scope="module")
+def band_engine(layout):
+    return TansegCoverage(layout, backend="auto", dec_range=BAND)
+
+
+@pytest.fixture(scope="module")
+def band_one(band_engine, ratchet):
+    t, th, _ = ratchet
+    return band_engine.pairs(icrs_to_array_rotation(t, th))
 
 
 def _h(a):
@@ -61,6 +77,7 @@ def _looks(engine, p):
     return rows, cnt
 
 
+@pytest.mark.slow
 def test_closes_on_the_layout_figures(engine, one):
     """Owned covered minipixes: 8,058 deg2 instantaneous; >= 2 OTAs on 17.6% of the footprint (array_arrangement's figures)."""
     xp = engine.xp
@@ -72,7 +89,16 @@ def test_closes_on_the_layout_figures(engine, one):
     assert float(((cnt >= 2) & own).sum()) / float(covered.sum()) == pytest.approx(0.176, abs=0.004)
 
 
-def test_southern_edge_is_the_layout_edge(engine, ratchet):
+def test_owned_minipixes_tile_the_sky_once():
+    """Owned minipixes partition the sky: over whole dec bands of tiles their area is the zone's area (to 0.2%)."""
+    for lo, hi in ((70.0, 71.0), (-20.0, -19.4)):
+        tl = sh.tiles(lo, hi)
+        dc, h = np.unique(tl["dec_center"]), sh.SPACING_DEG / 2
+        zone = 2 * np.pi * np.degrees(1.0) ** 2 * np.sum(np.sin(np.radians(dc + h)) - np.sin(np.radians(dc - h)))
+        assert float(owned_mask(tl["tanseg_id"]).sum()) * MINIPIX_AREA_DEG2 == pytest.approx(zone, rel=0.002)
+
+
+def test_southern_edge_is_the_layout_edge(layout, ratchet):
     """The southern edge of the footprint at the default site is the layout edge (of-date declination -21.47 deg),
     not the edge of NSIDE-256 cells.
 
@@ -80,6 +106,8 @@ def test_southern_edge_is_the_layout_edge(engine, ratchet):
     so the minipix centres are carried to CIRS before their declination is taken.
     """
     t, th, ex = ratchet
+    # only tiles south of -20 deg are examined, so an engine over those tiles gives the same pairs (~100x cheaper)
+    engine = TansegCoverage(layout, backend="auto", dec_range=(-90.0, -19.5))
     xp = engine.xp
     xi, eta = sh.minipix_offsets(xp)
     first = np.unique(ex["ratchet"], return_index=True)[1]
@@ -105,7 +133,8 @@ def test_southern_edge_is_the_layout_edge(engine, ratchet):
         assert dmin == pytest.approx(-21.47, abs=0.01)
 
 
-def test_matches_covering_on_minipix_centres(engine, one, layout, ratchet):
+def test_matches_covering_on_minipix_centres(band_engine, band_one, layout, ratchet):
+    engine, one = band_engine, band_one
     t, th, ex = ratchet
     rng = np.random.default_rng(4)
     rows, cnt = _looks(engine, one)
@@ -140,6 +169,25 @@ def test_backends_agree(layout, ratchet):
     b = TansegCoverage(layout, backend="cupy", dec_range=(20.0, 40.0)).pairs(R)
     for k in ("full_row", "full_ota", "part_row", "part_ota", "part_mask"):
         assert np.array_equal(getattr(a, k), _h(getattr(b, k)))
+
+
+def test_pair_sensor_offsets(band_engine, band_one, ratchet):
+    engine, one = band_engine, band_one
+    # the sensor offsets are the field angle's gnomonic components, inside the field, with the angle unchanged
+    t, th, _ = ratchet
+    R = icrs_to_array_rotation(t, th)
+    plain = engine.pair_field_angles(one, R)
+    full, part = engine.pair_field_angles(one, R, sensor=True)
+    for a, (b, xi, eta) in zip(plain, (full, part)):
+        a, b, xi, eta = map(_h, (a, b, xi, eta))
+        np.testing.assert_array_equal(a, b)
+        np.testing.assert_allclose(np.degrees(np.arctan(np.hypot(xi, eta))), a, atol=1e-9)
+    _, xi, eta = map(_h, full)
+    assert (np.abs(xi) <= engine.tl).all() and (np.abs(eta) <= engine.ts).all()  # tile centres of FULL pairs
+    # FULL tile centres reach to within half a tile of the edges, and xi runs past the short half-width: xi is long
+    edge = 2 * engine.tile_half_tan
+    assert np.abs(xi).max() > engine.tl - edge and np.abs(eta).max() > engine.ts - edge
+    assert np.abs(xi).max() > engine.ts
 
 
 def test_same_band_looks_add(layout):
@@ -205,6 +253,98 @@ def test_fast_exposures_counted_in_units_and_chunking_is_exact(layout):
     assert (a.nobs[0, rows[0]] == 14).all() and (a.fast_units[0, rows[0]] == 14).all()
     with pytest.raises(ValueError):
         a.add(p, {0: w, 1: w}, n_epochs=100, fast=True)
+
+
+def test_mixed_cadence_depth_matches_the_hand_computed_snr(layout):
+    """One 60 s and one 1 s ratchet on one minipix: the limit is the flux whose summed SNR^2 is snr^2."""
+    from argus_sim.tanseg_coverage import fast_unit
+
+    eng = TansegCoverage(layout, backend="numpy", dec_range=(30.0, 31.0))
+    acc = MinipixAccumulator(eng, None, base_cadence_s=60.0, fast_cadence_s=1.0)
+    ota = np.flatnonzero(eng.ota_band == 0)[:1]
+    p = RatchetPairs(
+        full_row=np.array([3]),
+        full_ota=ota,
+        part_row=np.zeros(0, int),
+        part_ota=np.zeros(0, int),
+        part_mask=np.zeros((0, sh.N_MINIPIX), bool),
+        n_tiles_in_view=0,
+    )
+    T, s, B60, B1 = 0.5, 0.05, 200.0, 4.0  # throughput, sharpness, per-exposure background variance (e-^2)
+    w60, w1 = np.zeros(eng.n_tiles), np.zeros(eng.n_tiles)
+    w60[3], w1[3] = T**2 * s / B60, T**2 * s / B1
+    acc.add(p, {0: w60, 1: w60}, n_epochs=15)
+    acc.add(p, {0: w1, 1: w1}, n_epochs=15 * fast_unit(60.0, 1.0), fast=True)
+    # SNR^2 = F^2 [15 (60 T)^2 s / B60 + 900 (1 T)^2 s / B1] for an above-atmosphere rate F (e-/s)
+    snr, qe, zp = 5.0, 0.8, 1e10
+    F = snr / np.sqrt(15 * (60 * T) ** 2 * s / B60 + 900 * T**2 * s / B1)
+
+    class _AB:
+        def mag_from_photons(self, band, rate):
+            return -2.5 * np.log10(np.asarray(rate.value) / zp)
+
+    m = minipix_limmag(
+        acc.ivar[0, 3:4, :1], acc.nobs[0, 3:4, :1], acc.fast_units[0, 3:4, :1], _AB(), "beta", qe, snr, 60.0, 1.0
+    )
+    assert m[0, 0] == pytest.approx(-2.5 * np.log10(F / qe / zp), abs=1e-5)
+    # the old reading (count-weighted mean exposure time on unscaled sums) is off by a large margin here
+    old = minipix_limmag(
+        acc.ivar[0, 3:4, :1] * 0 + 15 * w60[3] + 900 * w1[3],
+        acc.nobs[0, 3:4, :1],
+        acc.fast_units[0, 3:4, :1],
+        _AB(),
+        "beta",
+        qe,
+        snr,
+        60.0,
+        1.0,
+        ivar_scaled=False,
+    )
+    assert abs(old[0, 0] - m[0, 0]) > 0.1
+
+
+def test_fast_unit_follows_the_cadences():
+    from argus_sim.tanseg_coverage import FAST_UNIT, fast_unit
+
+    assert fast_unit(60.0, 1.0) == FAST_UNIT == 60 and fast_unit(60.0, 2.0) == 30 and fast_unit(30.0, 30.0) == 1
+    for base, fast in ((60.0, 7.0), (1.0, 60.0)):
+        with pytest.raises(ValueError):
+            fast_unit(base, fast)
+
+
+def test_fast_unit_of_the_accumulator_is_the_cadence_ratio(layout):
+    eng = TansegCoverage(layout, backend="numpy", dec_range=(30.0, 31.0))
+    acc = MinipixAccumulator(eng, None, base_cadence_s=60.0, fast_cadence_s=2.0)
+    ota = np.flatnonzero(eng.ota_band == 0)[:1]
+    p = RatchetPairs(np.array([3]), ota, np.zeros(0, int), np.zeros(0, int), np.zeros((0, sh.N_MINIPIX), bool), 0)
+    w = np.zeros(eng.n_tiles)
+    w[3] = 1.0
+    acc.add(p, {0: w, 1: w}, n_epochs=13 * 30, fast=True)  # an odd n_dark: fine with the 30-exposure unit
+    assert (acc.fast_units[0, 3] == 13).all()
+    np.testing.assert_allclose(acc.ivar[0, 3], 13 * 30 * (2.0 / 60.0) ** 2, rtol=1e-6)
+
+
+def test_run_ivar_convention_reads_old_runs_the_old_way(monkeypatch):
+    import argus_sim.tanseg_coverage as tc
+
+    assert tc.run_ivar_convention({tc.IVAR_CONVENTION_KEY: tc.IVAR_CONVENTION, "fast_unit": 30}) == (True, 30)
+    warned = []
+    monkeypatch.setattr(tc.log, "warning", lambda msg, *a, **k: warned.append(msg))
+    assert tc.run_ivar_convention({}) == (False, 60)
+    assert warned and "biased" in warned[0]
+
+
+def test_rotation_and_engine_take_their_site_from_the_config(layout):
+    import copy
+
+    t = atime.Time("2026-06-15T06:00")
+    cfg = copy.deepcopy(c)
+    assert np.array_equal(icrs_to_array_rotation(t, 0.0, cfg), icrs_to_array_rotation(t, 0.0))
+    cfg.observatory.latitude = c.observatory.latitude - 20.0
+    assert not np.allclose(icrs_to_array_rotation(t, 0.0, cfg), icrs_to_array_rotation(t, 0.0))
+    a = TansegCoverage(layout, backend="numpy", config=cfg)
+    b = TansegCoverage(layout, backend="numpy")
+    assert a.tanseg_id.min() < b.tanseg_id.min() and a.config is cfg
 
 
 def test_worker_returns_full_system_throughput():

@@ -1,4 +1,3 @@
-import astropy.time as atime
 import numpy as np
 import pytest
 
@@ -6,9 +5,9 @@ from argus_sim import CradlePointing, c
 
 
 class TestCradleFilterMaps:
-    @pytest.fixture(scope="class")
-    def cradle(self):
-        return CradlePointing()
+    @pytest.fixture
+    def cradle(self, default_cradle):
+        return default_cradle
 
     def test_ring_cradle_has_filter_maps(self, cradle):
         assert hasattr(cradle, "filter_maps")
@@ -19,21 +18,17 @@ class TestCradleFilterMaps:
         cradle = CradlePointing(tiling="grid", n_telescopes=650)
         assert cradle.filter_maps is None
 
-    def test_hpx_table_has_filter_column(self, cradle):
-        t = atime.Time("2024-06-15T03:00:00", scale="utc")
-        table = cradle.to_hpx_table_at(t)
-        assert "filter" in table.colnames
+    def test_hpx_table_has_filter_column(self, default_hpx_table):
+        assert "filter" in default_hpx_table.colnames
 
-    def test_filter_values_are_valid(self, cradle):
-        t = atime.Time("2024-06-15T03:00:00", scale="utc")
-        table = cradle.to_hpx_table_at(t)
+    def test_filter_values_are_valid(self, default_hpx_table):
+        table = default_hpx_table
         valid = set(c.filter_strategy.options) | {""}
         for f in table["filter"]:
             assert f in valid
 
-    def test_multiple_bands_present(self, cradle):
-        t = atime.Time("2024-06-15T03:00:00", scale="utc")
-        table = cradle.to_hpx_table_at(t)
+    def test_multiple_bands_present(self, default_hpx_table):
+        table = default_hpx_table
         bands_present = set(table["filter"])
         bands_present.discard("")
         assert len(bands_present) > 1, "Expected multiple filter bands in healpix table"
@@ -45,9 +40,9 @@ class TestCradlePixelBandRows:
     of rows must follow the camera counts rather than a tie-break.
     """
 
-    @pytest.fixture(scope="class")
-    def table(self):
-        return CradlePointing().to_hpx_table_at(atime.Time("2024-06-15T03:00:00", scale="utc"))
+    @pytest.fixture
+    def table(self, default_hpx_table):
+        return default_hpx_table
 
     def test_pixel_band_pairs_unique(self, table):
         pairs = list(zip(table["healpix"], table["filter"]))
@@ -62,13 +57,13 @@ class TestCradlePixelBandRows:
     def test_no_unfiltered_rows(self, table):
         assert np.all(table["filter"] != "")
 
-    def test_uncovered_footprint_cells_are_an_edge_rind(self):
+    def test_uncovered_footprint_cells_are_an_edge_rind(self, default_cradle):
         """Cells of the footprint MOC outside every filter map are partially
         covered edge cells: a few percent of the table, and nearly all within
         two cells of a covered cell -- a rind, not holes in the footprint."""
         import healpy as hp
 
-        cradle = CradlePointing()
+        cradle = default_cradle
         tab = cradle.hpx_pointings
         az, alt, pix = np.asarray(tab["az"]), np.asarray(tab["alt"]), np.asarray(tab["hpx"]).astype(int)
         nside = 2**c.survey.sim_depth

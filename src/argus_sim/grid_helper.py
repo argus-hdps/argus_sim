@@ -117,13 +117,14 @@ def grid_pointing(  # noqa: PLR0913, PLR0915
     n_telescopes : int, optional
         The number of telescopes. Default is 900.
     min_alt : float, optional
-        The minimum altitude. Default is 30.
+        Minimum camera-centre altitude in degrees; raised in 0.05 deg steps until at most n_telescopes
+        remain. Default 30.
 
     Returns
     -------
     tuple
-        A tuple containing the field of view (MOC), the field of view area, and
-        a tables of pointings per camera and re-gridded into HEALPix.
+        The footprint (MOC), its area, the camera pointing table, and the
+        footprint's HEALPix cells in alt/az at the reference time.
 
     """
     long_diameter = (long_axis_extent).to(u.radian)
@@ -186,18 +187,13 @@ def grid_pointing(  # noqa: PLR0913, PLR0915
         location=observer,
     )
 
-    # 8 points around the edge of the chip, plus center of chip 'inside'
+    # chip centre, then its four corners in order (first corner repeated to close the polygon)
     zenith_polygon = [
         zenith_vec,
-        # zenith_upcen,
         zenith_upleft,
-        # zenith_leftcen,
         zenith_bottomleft,
-        # zenith_bottomcen,
         zenith_bottomright,
-        # zenith_rightcen,
         zenith_upright,
-        # zenith_upcen,
         zenith_upleft,
     ]
 
@@ -364,7 +360,11 @@ def grid_pointing(  # noqa: PLR0913, PLR0915
     while len(ot) > n_telescopes:
         ot = ot[ot["alt_center"] > min_alt + n * 0.05]
         n += 1
-    log.info(f"Reduced to {len(ot)} pointings with max AOI {90 - (30 + n * 0.05)}.")
+    if n == 0:
+        log.info(f"{len(ot)} pointings, no altitude cut needed.")
+    else:
+        alt_cut = min_alt + (n - 1) * 0.05
+        log.info(f"Reduced to {len(ot)} pointings with altitude > {alt_cut:.2f} deg (max AOI {90 - alt_cut:.2f} deg).")
 
     boxes = MOC.from_boxes(
         lon=ot["ra_center"] * u.deg,

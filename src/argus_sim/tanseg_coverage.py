@@ -13,8 +13,9 @@ pair with no tile corner inside the OTA is PARTIAL only if an OTA corner falls i
 two cannot intersect (the OTA is wider than a tile on both axes, so an OTA edge crossing a tile with no corner
 of either inside the other would need two parallel OTA edges inside one tile).
 
-Per-minipix sums, per band: full-system weight n x T^2 / sigma_bkg^2 (float32), exposure count (uint16).  They
-live on the device for the tiles reachable from the site, one night at a time.
+Per-minipix sums, per band: full-system weight n x (t / t_base)^2 x T^2 x sharpness / B (float32, see
+IVAR_CONVENTION), base-cadence exposure count (uint16) and fast-cadence count in units of the fast unit (uint16).
+They live on the device for the tiles reachable from the site, one night at a time.
 """
 
 from __future__ import annotations
@@ -36,9 +37,13 @@ log = get_logger(__name__)
 TILE_HALF_DIAG_DEG = float(np.degrees(np.arctan(np.sqrt(2) * np.tan(np.radians(sh.TILE_SIZE_DEG / 2)))))
 
 
-def icrs_to_array_rotation(t: atime.Time, theta_deg: float) -> np.ndarray:
-    """3x3 rotation taking an ICRS unit vector to the array frame (north, east, up) at time t and tracking theta."""
-    lat, lon = c.observatory.latitude, c.observatory.longitude
+def icrs_to_array_rotation(t: atime.Time, theta_deg: float, config=None) -> np.ndarray:
+    """3x3 rotation taking an ICRS unit vector to the array frame (north, east, up) at time t and tracking theta.
+
+    The site is ``config.observatory`` (default: the global configuration).
+    """
+    obs = (config if config is not None else c).observatory
+    lat, lon = obs.latitude, obs.longitude
     m = erfa.c2i06a(t.tt.jd1, t.tt.jd2)  # GCRS/ICRS -> CIRS, bias-precession-nutation
     era_loc = t.earth_rotation_angle(longitude=lon * u.deg).deg
     ra = np.array([0.0, 90.0, 0.0])
@@ -69,11 +74,16 @@ class TansegCoverage:
         backend: str = "auto",
         dec_margin_deg: float = 1.0,
         dec_range: tuple[float, float] | None = None,
+        config=None,
     ):
-        """Set up the engine for every tile the footprint can reach (or the tiles in ``dec_range``, degrees)."""
+        """Set up the engine for every tile the footprint can reach (or the tiles in ``dec_range``, degrees).
+
+        ``config`` (default: the global configuration) gives the site and, without ``layout``, the layout.
+        """
+        self.config = config if config is not None else c
         self.xp = xp = get_backend(backend)
-        self.layout = layout or Layout.from_config()
-        lat = c.observatory.latitude
+        self.layout = layout or Layout.from_config(config=self.config)
+        lat = self.config.observatory.latitude
         reach = _ZD_MAX
         if dec_range is None:  # every tile the footprint can reach
             dec_range = (max(lat - reach - dec_margin_deg, -90.0), min(lat + reach + dec_margin_deg, 90.0))
@@ -167,11 +177,12 @@ class TansegCoverage:
             n_tiles_in_view=int(len(rows)),
         )
 
-    def pair_field_angles(self, p: RatchetPairs, R) -> tuple[object, object]:
+    def pair_field_angles(self, p: RatchetPairs, R, sensor: bool = False) -> tuple[object, object]:
         """Field angle (deg from the OTA's optical axis) of each covering pair.
 
         The point is the tile centre for FULL pairs and the centroid of the covered minipixes for PARTIAL pairs.
-        R is the ratchet's ICRS -> array rotation.
+        R is the ratchet's ICRS -> array rotation.  With ``sensor``, each side is ``(angle, xi, eta)`` with the
+        point's gnomonic offsets (tangents) along the OTA's along-ring (long) and radial (short) axes.
         """
         xp = self.xp
         Rx = xp.asarray(R)
@@ -192,13 +203,18 @@ class TansegCoverage:
 
         def angle(rows, ota, mask=None):
             if len(rows) == 0:
-                return xp.zeros(0, xp.float64)
+                z = xp.zeros(0, xp.float64)
+                return (z, z, z) if sensor else z
             P = self.T[rows] @ Rx.T
             if mask is not None:
                 mx, my = centroid(mask)
                 P = P + mx[:, None] * (self.E[rows] @ Rx.T) + my[:, None] * (self.N[rows] @ Rx.T)
                 P = P / xp.linalg.norm(P, axis=-1, keepdims=True)
-            return xp.degrees(xp.arccos(xp.clip((P * self.C[ota]).sum(-1), -1.0, 1.0)))
+            d = (P * self.C[ota]).sum(-1)
+            a = xp.degrees(xp.arccos(xp.clip(d, -1.0, 1.0)))
+            if not sensor:
+                return a
+            return a, (P * self.et[ota]).sum(-1) / d, (P * self.er[ota]).sum(-1) / d
 
         return angle(p.full_row, p.full_ota), angle(p.part_row, p.part_ota, p.part_mask)
 
@@ -227,24 +243,94 @@ def owned_mask(tanseg_id: np.ndarray, xp=np, chunk: int = 2000) -> object:
     return xp.concatenate(out)
 
 
-FAST_UNIT = 60  # fast-cadence exposures are counted in units of 60 (a fast ratchet has n_dark x 60 of them)
+# Fast-cadence exposures are counted in units of fast_unit(base_cadence_s, fast_cadence_s) exposures, so a fast
+# ratchet (n_dark x fast_unit exposures) adds n_dark units.  FAST_UNIT is the 60 s / 1 s default, and the unit of
+# runs whose manifest has no "fast_unit" key.
+FAST_UNIT = 60
+
+# How ``ivar`` is summed.  Version 2: each exposure's weight T^2 x sharpness / B is scaled by (t / t_base)^2, so
+# the threshold flux is snr / (t_base sqrt(ivar)) whatever the mix of exposure times.  Runs without the manifest key
+# summed n x weight unscaled (version 1): exact only where a minipix saw one exposure time.
+IVAR_CONVENTION_KEY = "ivar_convention"
+IVAR_CONVENTION = {
+    "version": 2,
+    "sum": "n x (t / t_base)^2 x T^2 x sharpness / B",
+    "limit": "snr / (t_base sqrt(ivar)) / band_qe",
+}
+
+
+def fast_unit(base_cadence_s: float, fast_cadence_s: float) -> int:
+    """Base-cadence exposure time over the fast one, which must be a whole number >= 1 (60 for 60 s / 1 s)."""
+    ratio = float(base_cadence_s) / float(fast_cadence_s)
+    k = int(round(ratio))
+    if k < 1 or abs(ratio - k) > 1e-9 * max(ratio, 1.0):
+        raise ValueError(
+            f"survey.base_cadence_s / survey.fast_cadence_s = {base_cadence_s} / {fast_cadence_s} must be a whole "
+            "number: fast exposures are counted in units of that many"
+        )
+    return k
+
+
+def run_ivar_convention(manifest: dict) -> tuple[bool, int]:
+    """(ivar scaled by (t / t_base)^2, fast unit) of a run from its exact_manifest.
+
+    A run without the convention key (version 1) is read with the count-weighted mean exposure time, with a
+    warning: its depth is biased wherever a minipix mixes base- and fast-cadence exposures.
+    """
+    conv = manifest.get(IVAR_CONVENTION_KEY)
+    unit = int(manifest.get("fast_unit", FAST_UNIT))
+    if conv is None or int(conv.get("version", 1)) < 2:
+        log.warning(
+            "Run written before the ivar convention key: minipix totals are unscaled sums n x T^2 sharpness / B, "
+            "so depths of minipixes that mix base- and fast-cadence exposures are biased."
+        )
+        return False, unit
+    return True, unit
+
+
+def signal_rate(iv, n_base, n_fast, snr, band_qe, base_s, fast_s, scaled: bool = True, xp=np):
+    """Threshold photon rate (above the atmosphere, photons/s) from the ivar sum and the exposure counts.
+
+    With ``scaled`` (convention version 2) it is snr / (t_base sqrt(ivar)) / band_qe.  Unscaled (version 1) sums are
+    divided by the count-weighted mean exposure time.  Inputs are the valid entries only.
+    """
+    if scaled:
+        return snr / xp.sqrt(iv) / base_s / band_qe
+    exp_per = (n_base * base_s + n_fast * fast_s) / (n_base + n_fast)
+    return snr / xp.sqrt(iv) / exp_per / band_qe
 
 
 class MinipixAccumulator:
     """Per-minipix, per-band sums for the current night on the device; run totals in host memmaps.
 
-    ``ivar`` (float32) is the summed full-system weight, n x T^2 / sigma_bkg^2 with T the signal throughput
-    (optics x atmosphere at the exposure's airmass); ``nobs`` (uint16) counts base-cadence exposures.  Fast
-    (bright-time, 1-s) exposures are counted in ``fast_units`` of ``FAST_UNIT`` exposures: a fast ratchet is
-    wholly fast and has n_dark x 60 exposures, so the unit is exact, keeps the night's count inside uint16
+    ``ivar`` (float32) is the summed full-system weight n x (t / t_base)^2 x T^2 x sharpness / B (convention
+    :data:`IVAR_CONVENTION`), with T = eta(X) / band_qe x transparency x relative illumination; ``nobs`` (uint16)
+    counts base-cadence exposures.  Fast (bright-time) exposures are counted in ``fast_units`` of ``fast_unit``
+    exposures (t_base / t_fast, 60 for 60 s / 1 s): a fast ratchet is wholly fast and has n_dark x fast_unit
+    exposures, so the unit is exact, keeps the night's count inside uint16
     (a winter night can exceed 65,535 one-second looks per minipix), and the array is only allocated once
     bright time occurs.  Contributions are scattered over row chunks into uint32 / float32 temporaries (CuPy
     has no uint16 scatter-add), which bounds the temporaries' size.
     """
 
-    def __init__(self, engine: TansegCoverage, outdir: str | None, save_nightly: bool = False, chunk_rows: int = 4096):
-        """Allocate the night's device sums and the run totals under ``outdir`` for ``engine``'s tiles."""
+    def __init__(
+        self,
+        engine: TansegCoverage,
+        outdir: str | None,
+        save_nightly: bool = False,
+        chunk_rows: int = 4096,
+        base_cadence_s: float | None = None,
+        fast_cadence_s: float | None = None,
+    ):
+        """Allocate the night's device sums and the run totals under ``outdir`` for ``engine``'s tiles.
+
+        The cadences default to ``engine.config.survey``'s.
+        """
         self.eng, self.xp = engine, engine.xp
+        sv = getattr(engine, "config", c).survey
+        self.base_s = float(sv.base_cadence_s if base_cadence_s is None else base_cadence_s)
+        self.fast_s = float(sv.fast_cadence_s if fast_cadence_s is None else fast_cadence_s)
+        self.fast_unit = fast_unit(self.base_s, self.fast_s)
         self.nb = len(engine.bands)
         xp = self.xp
         n = engine.n_tiles
@@ -275,19 +361,22 @@ class MinipixAccumulator:
     def add(self, p: RatchetPairs, weight: dict[int, object], n_epochs: int, fast: bool = False) -> None:
         """Add one ratchet.
 
-        ``weight[b]`` is band b's per-exposure weight T^2 / sigma_bkg^2: either one value per tile row (length
+        ``weight[b]`` is band b's per-exposure weight T^2 x sharpness / B: either one value per tile row (length
         n_tiles), or a tuple (full, partial) with one value per covering pair of band b, in the order of
-        ``p.full_row[band == b]`` and ``p.part_row[band == b]`` (per-pair PSF).
+        ``p.full_row[band == b]`` and ``p.part_row[band == b]`` (per-pair PSF).  Fast exposures add their weight
+        scaled by (t_fast / t_base)^2.
         """
         xp, eng = self.xp, self.eng
         if fast:
-            if n_epochs % FAST_UNIT:
-                raise ValueError(f"fast ratchet with {n_epochs} exposures, not a multiple of {FAST_UNIT}")
+            if n_epochs % self.fast_unit:
+                raise ValueError(f"fast ratchet with {n_epochs} exposures, not a multiple of {self.fast_unit}")
             if self.fast_units is None:
                 self.fast_units = xp.zeros_like(self.nobs)
-            target, count = self.fast_units, n_epochs // FAST_UNIT
+            target, count = self.fast_units, n_epochs // self.fast_unit
+            n_eff = n_epochs * (self.fast_s / self.base_s) ** 2
         else:
             target, count = self.nobs, n_epochs
+            n_eff = n_epochs
         fb, pb = eng.ota_band[p.full_ota], eng.ota_band[p.part_ota]
         for b in range(self.nb):
             fr_all, pr_all, pm_all = p.full_row[fb == b], p.part_row[pb == b], p.part_mask[pb == b]
@@ -312,11 +401,11 @@ class MinipixAccumulator:
                 if len(fr):
                     xp.add.at(cnt, fi, xp.uint32(count))
                     xp.add.at(
-                        iv, fi, xp.broadcast_to((wf * n_epochs).astype(xp.float32)[:, None], (len(fr), sh.N_MINIPIX))
+                        iv, fi, xp.broadcast_to((wf * n_eff).astype(xp.float32)[:, None], (len(fr), sh.N_MINIPIX))
                     )
                 if len(pr):
                     xp.add.at(cnt, pi, pm.astype(xp.uint32) * count)
-                    xp.add.at(iv, pi, pm.astype(xp.float32) * (wp * n_epochs).astype(xp.float32)[:, None])
+                    xp.add.at(iv, pi, pm.astype(xp.float32) * (wp * n_eff).astype(xp.float32)[:, None])
                 target[b, rows] += cnt.astype(xp.uint16)
                 self.ivar[b, rows] += iv
                 self.touched[rows] = True
@@ -368,7 +457,8 @@ class MinipixAccumulator:
                     tanseg_id=self.eng.tanseg_id[rows_h],
                     ivar=sel(self.ivar),
                     nobs=sel(self.nobs),
-                    fast_unit=np.int32(FAST_UNIT),
+                    fast_unit=np.int32(self.fast_unit),
+                    ivar_convention=np.int32(IVAR_CONVENTION["version"]),
                     **({"fast_units": sel(self.fast_units)} if self.fast_units is not None else {}),
                 )
         self.night_summaries.append(summary)
@@ -422,23 +512,42 @@ def write_epoch_record(
 
 
 def minipix_limmag(
-    ivar, nobs, fast_units, ab, band: str, band_qe: float, snr: float, exptime_s: float, fast_exptime_s: float
+    ivar,
+    nobs,
+    fast_units,
+    ab,
+    band: str,
+    band_qe: float,
+    snr: float,
+    exptime_s: float,
+    fast_exptime_s: float,
+    ivar_scaled: bool = True,
+    fast_unit: int = FAST_UNIT,
 ):
     """Full-system limiting magnitude per minipix from the sums.
 
-    snr / sqrt(sum n T^2/sigma^2) is the above-atmosphere flux (electron-equivalent) at the threshold; it is divided
-    by the exposure time per observation and the QE and converted against the AB zero point (as
-    cadence_accumulator.limmag_from_map, with the throughput in the weights).
+    With ``ivar_scaled`` (:data:`IVAR_CONVENTION` version 2) the threshold flux, above the atmosphere and
+    electron-equivalent, is snr / (t_base sqrt(ivar)) with t_base = ``exptime_s``; it is divided by the QE and
+    converted against the AB zero point (as cadence_accumulator.limmag_from_map, with the throughput in the weights).
+    Unscaled (version 1) sums use the count-weighted mean exposure time (biased where a minipix mixes cadences;
+    see :func:`run_ivar_convention`).
     """
     from .cadence_accumulator import _qe_as_float
 
-    n1 = fast_units.astype(np.float64) * FAST_UNIT if fast_units is not None else 0.0
-    n = nobs.astype(np.float64) + n1
-    exp = nobs * exptime_s + n1 * fast_exptime_s
+    n1 = fast_units.astype(np.float64) * fast_unit if fast_units is not None else np.zeros(np.shape(nobs))
+    n60 = np.asarray(nobs, np.float64)
     out = np.full(ivar.shape, np.nan)
-    ok = (ivar > 0) & (n > 0)
-    signal_e = snr / np.sqrt(ivar[ok].astype(np.float64))
-    rate = signal_e / (exp[ok] / n[ok]) / _qe_as_float(band_qe)
+    ok = (ivar > 0) & (n60 + n1 > 0)
+    rate = signal_rate(
+        np.asarray(ivar, np.float64)[ok],
+        n60[ok],
+        n1[ok],
+        snr,
+        _qe_as_float(band_qe),
+        exptime_s,
+        fast_exptime_s,
+        scaled=ivar_scaled,
+    )
     out[ok] = _mag(ab, band, rate)
     return out
 

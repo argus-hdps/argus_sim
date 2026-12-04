@@ -192,7 +192,7 @@ def test_night_log_accounts_for_every_survey_night(run):
     assert len(np.unique(log["night"])) == len(log)
     observed = set(np.asarray(log["night"])[np.asarray(log["status"]) == "observed"].tolist())
     assert observed == set(np.unique(np.asarray(vis["night"])).tolist())
-    assert set(log["status"]) <= {"observed", "weather", "moon", "not_in_footprint"}
+    assert set(log["status"]) <= {"observed", "weather", "moon", "camera_down", "not_in_footprint"}
     for row in log[log["status"] == "observed"]:
         assert row["n_slots"] == int(np.sum(np.asarray(vis["night"]) == row["night"]))
     outside = run.night_log(10.0, -70.0)

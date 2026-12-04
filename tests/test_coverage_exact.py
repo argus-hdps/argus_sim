@@ -118,3 +118,14 @@ def test_intervals_are_whole_ratchets(layout, sky):
     assert n.max() == 15
     assert np.mean(n == 15) > 0.9
     assert all(r["t_out"] >= r["t_in"] for r in iv)
+
+
+def test_layout_from_config_reads_the_given_config():
+    import copy
+
+    from argus_sim import c
+
+    cfg = copy.deepcopy(c)
+    cfg.filter_strategy.options = ["rho"]
+    assert set(ce.Layout.from_config("A170r_1200", config=cfg).band) == {"rho"}
+    assert set(ce.Layout.from_config("A170r_1200", ["beta", "rho", "beta", "rho"]).band) == {"beta", "rho"}

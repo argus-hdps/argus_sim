@@ -13,10 +13,13 @@ import numpy as np
 from scipy.interpolate import RegularGridInterpolator
 
 from . import c
-from .data.zodiacal_leinert1998 import ABS_BETA_DEG, ELONGATION_DEG, ZODIACAL_S10_FILLED
+from .data.zodiacal_leinert1998 import ABS_BETA_DEG, HELIO_LON_DEG, ZODIACAL_S10_FILLED
 from .ab_system import ABPhot
 from .spectral_sky import SpectralSky
 from .throughput import SystemThroughput
+
+# Local time at the site for calendar lookups (the weather and seeing tables are by local date): US Central, UTC-6.
+SITE_UTC_OFFSET_H = -6
 
 if TYPE_CHECKING:
     from .config import Config
@@ -35,9 +38,14 @@ def seeing_at_airmass(seeing_zenith, airmass):
 def pickering_airmass(alt_deg: np.ndarray | float) -> np.ndarray | float:
     """Airmass via Pickering (2002, DIO 12(2), Eq. 3).
 
-    Stays finite at the horizon, where sec(z) diverges.
+    Stays finite at the horizon (38.7 at 0 deg), where sec(z) diverges.  Below the horizon (alt < 0) the airmass is
+    undefined and the result is NaN, without a warning, so vectorised callers can mask those rows; NaN input stays NaN.
     """
-    return 1.0 / np.sin(np.radians(alt_deg + 244.0 / (165.0 + 47.0 * np.power(alt_deg, 1.1))))
+    alt = np.asarray(alt_deg, dtype=np.float64)
+    above = alt >= 0.0
+    a = np.where(above, alt, 0.0)
+    x = np.where(above, 1.0 / np.sin(np.radians(a + 244.0 / (165.0 + 47.0 * np.power(a, 1.1)))), np.nan)
+    return x if x.ndim else float(x)
 
 
 # Seasonal seeing from a two-DIMM campaign (Barker et al. 2003, Proc. SPIE 4837, 225-236, 2003SPIE.4837..225B,
@@ -50,7 +58,8 @@ def pickering_airmass(alt_deg: np.ndarray | float) -> np.ndarray | float:
 #
 # Two caveats from the paper: the DIMMs sat at ground level, so these include a ground layer the telescope may not
 # see ("not quite lower limits" to the site performance); and the +/- values are the arcsec spread of the nightly
-# medians, which draw_seasonal_seeing uses as the sigma of a lognormal (a wider spread: 0.42 arcsec in winter).
+# medians, which survey and forward_mc (draw_atmosphere) use as the ln-sigma of a lognormal (a wider spread: 0.42
+# arcsec in winter).
 #
 # The model uses these numbers as given (0.93 / 1.24 by season, annual median 0.97 arcsec over 3 winter months in 12)
 # with the lognormal reading of the spread.
@@ -68,6 +77,94 @@ site_seeing = {
     11: {"median": 0.93, "std": 0.18},
     12: {"median": 1.24, "std": 0.33},  # winter
 }
+
+
+# Monthly seeing from the HET DIMM, 2004-01 to 2026-09 (HET DIMM archive as of 2026-09-04, the ``fwhm35`` column, 1.82 M
+# samples at ~1 min with 0.2 < FWHM < 5 arcsec; 4,683 nights).  Statistics are of 15-min block medians (blocks with at
+# least 5 samples), month of the local night: ``median`` the median FWHM, ``sigma_night`` the spread of ln FWHM between
+# nightly means (nights with at least 8 blocks), ``sigma_within`` the spread of ln FWHM about the night's mean.  The
+# within-night residual decorrelates with lag as exp(-lag / ~60 min) (r = 0.79, 0.61, 0.36 at 15, 30, 60 min).
+# ``fwhm35`` is taken as zenith seeing for margin: if it is the FWHM at HET's fixed 35 deg zenith distance, zenith
+# seeing is 0.887 x these values.
+het_site_seeing = {
+    1: {"median": 1.220, "sigma_night": 0.244, "sigma_within": 0.224},
+    2: {"median": 1.125, "sigma_night": 0.234, "sigma_within": 0.206},
+    3: {"median": 1.060, "sigma_night": 0.223, "sigma_within": 0.202},
+    4: {"median": 1.035, "sigma_night": 0.202, "sigma_within": 0.210},
+    5: {"median": 1.040, "sigma_night": 0.195, "sigma_within": 0.184},
+    6: {"median": 1.080, "sigma_night": 0.188, "sigma_within": 0.183},
+    7: {"median": 0.960, "sigma_night": 0.170, "sigma_within": 0.167},
+    8: {"median": 0.920, "sigma_night": 0.140, "sigma_within": 0.160},
+    9: {"median": 0.955, "sigma_night": 0.168, "sigma_within": 0.177},
+    10: {"median": 1.015, "sigma_night": 0.218, "sigma_within": 0.203},
+    11: {"median": 1.110, "sigma_night": 0.249, "sigma_within": 0.231},
+    12: {"median": 1.230, "sigma_night": 0.266, "sigma_within": 0.219},
+}
+HET_SEEING_TAU_MIN = 60.0  # within-night correlation time of ln FWHM
+
+
+def het_seeing_by_ratchet(times, nights, seed=None, table=None, tau_min: float = HET_SEEING_TAU_MIN) -> np.ndarray:
+    """Zenith seeing FWHM (arcsec) per ratchet from the HET DIMM model (:data:`het_site_seeing`).
+
+    ln FWHM = ln median(month) + sigma_night z_night + sigma_within x(t), with z_night ~ N(0, 1) once per night and x a
+    unit-variance Ornstein-Uhlenbeck process in time with correlation time ``tau_min``, started stationary at the
+    night's first ratchet.  Each night has its own generator, seeded by (seed, night), so a shard or a sub-span draws
+    the same seeing as the full run.  ``times`` are the ratchets' (mid) times in time order, ``nights`` their nights.
+    """
+    table = het_site_seeing if table is None else table
+    nights = np.asarray(nights)
+    mjd = np.asarray(times.mjd, np.float64)
+    out = np.empty(len(nights))
+    for n in np.unique(nights):
+        idx = np.nonzero(nights == n)[0]
+        idx = idx[np.argsort(mjd[idx])]
+        rng = np.random.default_rng([0 if seed is None else int(seed), 4049, int(n)])
+        month = (times[idx[0]] + SITE_UTC_OFFSET_H * u.hour).datetime.month  # local night, as the table's months
+        par = table[month]
+        z = rng.normal()
+        x = np.empty(len(idx))
+        x[0] = rng.normal()
+        for k in range(1, len(idx)):
+            r = np.exp(-(mjd[idx[k]] - mjd[idx[k - 1]]) * 1440.0 / tau_min)
+            x[k] = r * x[k - 1] + np.sqrt(1.0 - r * r) * rng.normal()
+        out[idx] = np.exp(np.log(par["median"]) + par["sigma_night"] * z + par["sigma_within"] * x)
+    return out
+
+
+def load_enclosure_seeing(path: str) -> tuple[np.ndarray, np.ndarray]:
+    """Enclosure-seeing percentile table (``percentile``, ``combined_arcsec``): CDF fractions and FWHM, from 0."""
+    import csv
+
+    with open(path) as f:
+        rows = [(float(r["percentile"]), float(r["combined_arcsec"])) for r in csv.DictReader(f)]
+    q = np.array([0.0] + [r[0] / 100.0 for r in rows] + [1.0])
+    v = np.array([0.0] + [r[1] for r in rows] + [rows[-1][1]])
+    if np.any(np.diff(q) <= 0) or np.any(np.diff(v) < 0):
+        raise ValueError(f"{path}: percentiles and FWHM must increase")
+    return q, v
+
+
+def enclosure_seeing_by_ratchet(table, n: int, seeds, clip_arcsec: float) -> np.ndarray:
+    """One enclosure-seeing FWHM (arcsec) per ratchet: inverse-CDF draw from ``table``, capped at ``clip_arcsec``.
+
+    Ratchet i draws from its own generator (seeds[i]), so shards draw what the full run does.
+    """
+    q, v = table
+    u = np.array([np.random.default_rng([int(seeds[i]), 5303]).random() for i in range(n)])
+    return np.minimum(np.interp(u, q, v), clip_arcsec)
+
+
+def add_seeing(a, b, power: float = 5.0 / 3.0):
+    """Combine two independent turbulence FWHMs as (a^p + b^p)^(1/p), p = 5/3 (Kolmogorov r0 addition)."""
+    a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
+    return (a**power + b**power) ** (1.0 / power)
+
+
+def seeing_wavelength_factor(lambda_eff_nm, ref_nm) -> float:
+    """Kolmogorov scaling of the seeing FWHM from ``ref_nm`` to ``lambda_eff_nm``: (lambda / ref)^-0.2; 1 if no ref."""
+    if ref_nm is None:
+        return 1.0
+    return float((float(lambda_eff_nm) / float(ref_nm)) ** -0.2)
 
 
 def seasonal_seeing_params(epoch):
@@ -91,13 +188,12 @@ def seasonal_seeing_params(epoch):
     return params["median"], params["std"]
 
 
-# Clear-night fractions by month and ~10-day interval, from 19 years
+# Clear-night fractions by month and ~10-day interval, from 20 years
 # (2005-2024) of Clear Sky Chart archival data for a representative site (cleardarksky.com), which
 # derives cloud-cover predictions from the Canadian Meteorological Centre's
-# numerical weather model. Cross-validated against OpenWeatherMap hourly
-# cloud-cover records; the two sources agree within 3 percentage points in
-# all months. Annual-mean clear fraction ~68%, ranging from ~55% in late
-# summer (Jul-Aug convective storms) to ~80% in winter (Dec-Feb).
+# numerical weather model. Annual-mean clear fraction 0.68; monthly means
+# range from 0.57 (Sep) to 0.75 (May).
+
 site_weather = {
     1: {
         1: 0.75,
@@ -176,8 +272,8 @@ def observable_weather(epoch, rng=None):
     if rng is None:
         rng = np.random.default_rng()
 
-    month = epoch.datetime.month
-    day = epoch.datetime.day
+    local = (epoch + SITE_UTC_OFFSET_H * u.hour).datetime  # local date of the evening; the table is by local date
+    month, day = local.month, local.day
 
     month_data = site_weather[month]
     k = np.array(sorted(month_data.keys()))
@@ -188,7 +284,7 @@ def observable_weather(epoch, rng=None):
 
 
 class LocalEphem:
-    """A class to handle local ephemerides calculations, including sunrise, sunset, moonrise, and moonset times.
+    """Sun and Moon rise/set times, Moon position and illumination at the site (astroplan).
 
     Methods
     -------
@@ -223,7 +319,7 @@ class LocalEphem:
         self.observer = astroplan.Observer(location=location, timezone=c.observatory.timezone)
 
     def sunset(self, day: atime.Time) -> atime.Time:
-        """Get the sunset time for the specified day.
+        """Last time before ``day`` that the Sun sank below survey.min_sun_alt (end of evening twilight).
 
         Parameters
         ----------
@@ -239,7 +335,7 @@ class LocalEphem:
         return self.observer.sun_set_time(day, horizon=c.survey.min_sun_alt * u.deg, which="previous")
 
     def sunrise(self, day: atime.Time) -> atime.Time:
-        """Get the sunrise time for the specified day.
+        """First time after ``day`` that the Sun rises above survey.min_sun_alt (start of morning twilight).
 
         Parameters
         ----------
@@ -313,19 +409,21 @@ class LocalEphem:
         Returns
         -------
         float
-            The illumination of the moon.
+            Illuminated fraction of the lunar disk (0-1).
 
         """
         return astroplan.moon_illumination(obstime)
 
 
 class Observatory:
-    """A class to handle observatory-related calculations, including sky brightness and weather verification.
+    """Site location, weather limits and the V-band sky-brightness component model.
 
     Methods
     -------
     owm_weather_verification(weather)
         Check an OpenWeatherMap-style weather record against observing limits.
+    sky_components_at(alt_deg, az_deg, t, spaceman=False)
+        Sky brightness components (S_10) and Sun/Moon geometry at a given altitude, azimuth, and time.
     sky_brightness_at(alt_deg, az_deg, t, band="V", spaceman=False)
         Calculate the sky brightness at a given altitude, azimuth, and time.
 
@@ -357,11 +455,10 @@ class Observatory:
         self._config = cfg
 
         self._zodiacal_interp = RegularGridInterpolator(
-            (ELONGATION_DEG, ABS_BETA_DEG),
+            (HELIO_LON_DEG, ABS_BETA_DEG),
             ZODIACAL_S10_FILLED,
             method="linear",
-            bounds_error=False,
-            fill_value=None,
+            bounds_error=True,
         )
 
     def _get_spectral_sky(self, band: str) -> SpectralSky:
@@ -485,11 +582,12 @@ class Observatory:
         extinction = 0.172
 
         # Airglow: Walker (1987), Eq. 1; scales with solar activity
-        # and airmass (van Rhijn factor ~ sec(z) for a thin emitting layer).
+        # and airmass (Pickering airmass; approximates the van Rhijn factor of a ~90 km layer to <4% above 30 deg
+        # altitude; no extinction applied).
         airglow = (145.0 + 130.0 * (s_sun - 0.8) / 1.2) * airmass
 
-        # Zodiacal light: Leinert et al. (1998, A&AS 127, 1), Table 17:
-        # 2D interpolation over (helioecliptic longitude, |ecliptic latitude|).
+        # Zodiacal light: Leinert et al. (1998, A&AS 127, 1), Table 16 (S10 at 500 nm), linear in
+        # (lambda - lambda_sun, |beta|); the grid spans 0-180 x 0-90 deg, so nothing is extrapolated.
         abs_beta = np.abs(ecliptic_latitude.deg)
         zodiacal = self._zodiacal_interp(np.column_stack([helio_ecl_lon, abs_beta]))
 
@@ -500,9 +598,15 @@ class Observatory:
         # Lunar sky brightness model: Krisciunas & Schaefer (1991, PASP 103, 1033).
         # I*: illuminance of the Moon outside the atmosphere (K&S Eq. 9).
         moon_intensity = np.power(10.0, -0.4 * (3.84 + 0.026 * math.fabs(moon_phase) + 4e-9 * moon_phase**4))
-        # f(rho): scattering function vs angular distance rho (K&S Eq. 16,
-        # Rayleigh + Mie terms).
-        f_p = 10**5.36 * (1.06 + np.cos(moon_distance.radian) ** 2) + np.power(10.0, 6.15 - moon_distance.deg / 40.0)
+        # Opposition effect: within 7 deg of full the Moon is brighter than the phase law, by 1.35 - 0.05 |alpha|
+        # (Krisciunas & Schaefer 1991).
+        if math.fabs(moon_phase) < 7.0:
+            moon_intensity *= 1.35 - 0.05 * math.fabs(moon_phase)
+        # f(rho): scattering function vs angular distance rho (K&S Eq. 16), Rayleigh + Mie.
+        # The Mie term 10^(6.15 - rho/40) holds for rho >= 10 deg; closer to the Moon K&S use 6.2e7 / rho^2.
+        rho_deg = np.asarray(moon_distance.deg, np.float64)
+        mie = np.where(rho_deg < 10.0, 6.2e7 / np.maximum(rho_deg, 1e-3) ** 2, np.power(10.0, 6.15 - rho_deg / 40.0))
+        f_p = 10**5.36 * (1.06 + np.cos(moon_distance.radian) ** 2) + mie
         # X(z): airmass approximation for a scattering atmosphere (K&S Eq. 3).
         x_z = (1.0 - 0.96 * np.sin(np.radians(90.0 - alt_deg)) ** 2) ** -0.5
         x_zm = (1.0 - 0.96 * np.sin(np.radians(moon_zenith_distance)) ** 2) ** -0.5
@@ -571,7 +675,7 @@ class Observatory:
     ) -> tuple[float, float, float, float, float]:
         """Calculate the sky brightness at a given altitude, azimuth, and time.
 
-        Adapted from a script by NML, with a low Earth orbit option and vectorized calculations.
+        Vectorised over alt/az; spaceman=True gives the low-Earth-orbit sky.
 
         Parameters
         ----------
@@ -589,7 +693,8 @@ class Observatory:
         Returns
         -------
         tuple
-            Sky brightness (mag per square arcsecond in ``band``), Moon distance (deg), Moon altitude (deg),
+            Sky brightness (mag/arcsec^2: V from the S_10 model; any other ``band`` in AB, the component spectra
+            through that band's response against its own AB zero point), Moon distance (deg), Moon altitude (deg),
             Sun altitude (deg) and lunar illumination fraction.
 
         """
@@ -597,16 +702,7 @@ class Observatory:
         v_mag = comp["v_mag"]
 
         if band != "V":
-            sky_v = self._get_spectral_sky("V")
             sky_band = self._get_spectral_sky(band)
-
-            v_electrons = sky_v.sky_electrons(
-                comp["airglow_s10"],
-                comp["zodiacal_s10"],
-                comp["starlight_s10"],
-                comp["moon_s10"],
-                comp["artif_s10"],
-            )
             band_electrons = sky_band.sky_electrons(
                 comp["airglow_s10"],
                 comp["zodiacal_s10"],
@@ -614,7 +710,6 @@ class Observatory:
                 comp["moon_s10"],
                 comp["artif_s10"],
             )
-
-            v_mag = v_mag - 2.5 * np.log10(band_electrons / v_electrons)
+            v_mag = sky_band.mag_from_electrons(band_electrons)
 
         return v_mag, comp["moon_distance_deg"], comp["moon_alt"], comp["sun_alt"], comp["illum_frac"]

@@ -10,7 +10,9 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Iterable, Optional
 
+import astropy.constants as const
 import astropy.io.ascii as asc
+import astropy.units as u
 import numpy as np
 import scipy.integrate as sing
 from .ab_system import ABPhot
@@ -81,6 +83,9 @@ class SpectralSky:
         Electron rate per S_10 unit for the moonlight template [e-/s/arcsec^2].
     e_per_s10_artif : float
         Electron rate per S_10 unit for the artificial light template [e-/s/arcsec^2].
+    e_per_ab0 : float
+        Electron rate of an AB magnitude 0 arcsec^-2 (flat f_nu) sky through the same response [e-/s/arcsec^2]:
+        the band's AB zero point for :meth:`mag_from_electrons`.
 
     """
 
@@ -107,7 +112,7 @@ class SpectralSky:
         # with Rayleigh + Mie atmospheric scattering included.
         moon_template = _load_template(str(tp_dir / "moonlight_spectrum.csv"), wav)
 
-        # Artificial light: flat spectrum
+        # Artificial light: flat in photon flux per unit wavelength (ph/s/um), the template's units
         artif_template = np.ones_like(wav)
 
         # system_response leaves out the atmosphere transmission: the SkyCalc
@@ -133,14 +138,25 @@ class SpectralSky:
             color_correction = sing.trapezoid(tmpl * system_response, wav) / v_integral
             setattr(self, f"e_per_s10_{name}", s10_v_photons * color_correction)
 
+        # AB zero point through system_response: a flat f_nu source gives f_nu / (h lam) photons per unit wavelength,
+        # so the rate is A f_nu(m=0) / h * int R dlam / lam.
+        zp_fnu = ab.zp_ergs.to_value(u.erg / (u.s * u.cm**2 * u.Hz))
+        area_cm2 = ab.collecting_area.to_value(u.cm**2)
+        self.e_per_ab0 = float(
+            zp_fnu / const.h.to_value(u.erg * u.s) * area_cm2 * sing.trapezoid(system_response / wav, wav)
+        )
+
+    def mag_from_electrons(self, sky_e):
+        """AB surface brightness (mag/arcsec^2) in this band of a sky electron rate (e-/s/arcsec^2)."""
+        return -2.5 * np.log10(np.asarray(sky_e, dtype=np.float64) / self.e_per_ab0)
+
     def sky_electrons(self, airglow_s10, zodiacal_s10, starlight_s10, moon_s10, artif_s10, transparency=1.0):
         """Compute sky electron rate from per-component S_10 values.
 
-        Atmospheric transparency attenuates the three extraterrestrial
-        components (airglow, zodiacal, starlight) that must pass through
-        the atmosphere.  Moonlight and artificial light are
-        scattering-dominated and are not simply attenuated by
-        transparency.
+        Grey (cloud) transparency attenuates the components emitted above
+        the cloud layer (airglow, zodiacal, starlight).  Moonlight and
+        artificial light are scattered within the atmosphere and are not
+        attenuated by it.
 
         Parameters
         ----------
@@ -187,7 +203,7 @@ def build_band_params(
 
     Parameters
     ----------
-    bands : set[str]
+    bands : iterable of str
         Filter names (e.g. ``{"beta", "rho"}``).
     throughputs : SystemThroughput
         System throughput curves.
@@ -199,7 +215,7 @@ def build_band_params(
     dict[str, dict]
         Keyed by band name, each value contains ``signal_tp_table``
         (airmass grid, throughput), ``signal_tp_no_atm``, ``atm_tp_am1``,
-        ``band_qe``, and ``sky`` (a `SpectralSky`).
+        ``band_qe``, ``sky`` (a `SpectralSky`) and ``lambda_eff_nm``.
 
     """
     band_params = {}
@@ -229,6 +245,11 @@ def build_band_params(
             "signal_tp_table": (_AIRMASS_GRID, eta / qe_b),
             "band_qe": band_qe,
             "sky": spectral_sky,
+            # Effective wavelength of an AB source's detected photons at airmass 1 (nm): the photon-rate-weighted mean
+            # wavelength, c / nu weighted by R QE T_atm dnu/nu.  Sets the band's seeing (seeing_wavelength_factor).
+            "lambda_eff_nm": float(
+                _integrate(resp * qe * atm * (2.99792458e17 / nu) / nu, nu) / _integrate(resp * qe * atm / nu, nu)
+            ),
         }
     return band_params
 

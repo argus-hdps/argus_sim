@@ -1,8 +1,9 @@
 """Record which ArgusSim commit produced a data product.
 
 Every product directory gets a ``provenance.json`` carrying the package
-version, the git commit of the source tree the process imported, whether
-that tree had uncommitted changes to tracked files, and the command line.
+version, the git commit of the source tree when the run started
+(:func:`capture_start_state`), whether that tree had uncommitted changes to
+tracked files, and the command line.
 """
 
 from __future__ import annotations
@@ -52,6 +53,21 @@ def git_state() -> dict[str, Any]:
     }
 
 
+_START_GIT: dict[str, Any] | None = None
+
+
+def capture_start_state(refresh: bool = False) -> dict[str, Any]:
+    """Git state of the source tree when the run started, captured on the first call (or with ``refresh``).
+
+    Survey construction and the survey driver call it before any work, so a product records the commit it was
+    computed with even if the checkout moves while it runs.  Forked workers inherit the parent's capture.
+    """
+    global _START_GIT
+    if _START_GIT is None or refresh:
+        _START_GIT = git_state()
+    return dict(_START_GIT)
+
+
 def layout_state() -> dict[str, Any]:
     """Tiling mode and ring layout the configuration will build, by registered name or path."""
     try:
@@ -80,15 +96,19 @@ def provenance_record(product: str, extra: dict[str, Any] | None = None) -> dict
         from . import __version__
     except Exception:
         __version__ = None
+    start = capture_start_state()
+    now = git_state()
     record: dict[str, Any] = {
         "product": product,
         "argus_sim_version": __version__,
-        **git_state(),
+        **start,
         **layout_state(),
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "argv": list(sys.argv),
         "python": sys.version.split()[0],
     }
+    if (now["git_hash"], now["git_dirty"]) != (start["git_hash"], start["git_dirty"]):
+        record["git_at_write"] = now  # the checkout changed during the run
     if extra:
         record.update(extra)
     return record
@@ -109,7 +129,8 @@ def product_ratchet_len(product_dir: str | Path) -> float | None:
 
     Looks, in order, at ``provenance.json`` (``ratchet_len``), ``combined_manifest.json``
     (``config.ratchet_len_min``), and the first per-ratchet parquet's metadata (``n_epochs`` times
-    ``epoch_exptime_s``), which every Survey run with grid tables writes.
+    ``epoch_exptime_s``: the tracked time of that ratchet, without the reset, so a lower bound), which every
+    Survey run with grid tables writes.
     """
     product_dir = Path(product_dir)
     prov = product_dir / "provenance.json"
