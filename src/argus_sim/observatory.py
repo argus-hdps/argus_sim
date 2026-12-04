@@ -132,10 +132,15 @@ def het_seeing_by_ratchet(times, nights, seed=None, table=None, tau_min: float =
 
 
 def load_enclosure_seeing(path: str) -> tuple[np.ndarray, np.ndarray]:
-    """Enclosure-seeing percentile table (``percentile``, ``combined_arcsec``): CDF fractions and FWHM, from 0."""
+    """Enclosure-seeing percentile table (``percentile``, ``combined_arcsec``): CDF fractions and FWHM, from 0.
+
+    ``path`` may name a packaged table relative to ``argus_sim/data`` (:func:`argus_sim.config.data_path`).
+    """
     import csv
 
-    with open(path) as f:
+    from .config import data_path
+
+    with open(data_path(path)) as f:
         rows = [(float(r["percentile"]), float(r["combined_arcsec"])) for r in csv.DictReader(f)]
     q = np.array([0.0] + [r[0] / 100.0 for r in rows] + [1.0])
     v = np.array([0.0] + [r[1] for r in rows] + [rows[-1][1]])

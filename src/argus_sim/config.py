@@ -23,6 +23,19 @@ _PACKAGE_DATA = Path(__file__).resolve().parent / "data"
 DEFAULT_PSF_FITS = str(_PACKAGE_DATA / "delivered_psf.fits")
 
 
+def data_path(path: str) -> str:
+    """Resolve a data file named in the configuration.
+
+    The path as given when it is absolute or exists, else the same relative path inside the package's data directory
+    (e.g. ``site/enclosure_seeing_20260401.csv``).
+    """
+    p = Path(path).expanduser()
+    if p.is_absolute() or p.exists():
+        return str(p)
+    packaged = _PACKAGE_DATA / p
+    return str(packaged) if packaged.exists() else str(p)
+
+
 class ConfigException(Exception):
     """Raised for an invalid configuration."""
 
@@ -78,6 +91,7 @@ class Observatory:
     # Enclosure + window seeing (modelled at a 7 C enclosure setpoint): CSV with ``percentile`` and ``combined_arcsec``.  Drawn
     # per ratchet, capped at enclosure_seeing_clip_arcsec, and added to the zenith site seeing as a 5/3-power sum
     # (folded in at the zenith, so the airmass term scales it too: slightly conservative).  Needs seeing_model "het".
+    # Packaged: "site/enclosure_seeing_20260401.csv" (the ArgusSim I table; see config.data_path).
     enclosure_seeing_path: Optional[str] = None
     enclosure_seeing_clip_arcsec: float = 0.35
     solar_activity: float = 0.8  # dimensionless, 0.8 (solar min) to 2.0 (solar max)
@@ -130,7 +144,8 @@ class TelescopeUnit:
     throughput_loss: float = 1.0  # multiplicative degradation factor (0-1)
     # Optional CSV (band, theta_deg, rel_illum) of the relative illumination (flat field) against field angle, 1 on
     # axis.  The exact engine scales each covering pair's signal and sky by it at the pair's field angle (read noise
-    # and dark current are untouched), on top of the uniform throughput_loss.
+    # and dark current are untouched), on top of the uniform throughput_loss.  Packaged:
+    # "optics/relative_illumination_nominal.csv" (the DR-280 design, used by ArgusSim I; see config.data_path).
     relative_illumination_path: Optional[str] = None
 
     psf_model: str = "delivered"  # "delivered" (tabulated delivered optics, the default) or "gaussian"

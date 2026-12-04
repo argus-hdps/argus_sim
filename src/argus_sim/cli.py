@@ -87,3 +87,23 @@ def psf_tables(args) -> None:
 
 
 main.add_command(psf_tables)
+
+
+@click.command(
+    "data",
+    short_help="Download, verify or pack the published data products (visit store, PSF tables)",
+    context_settings={"ignore_unknown_options": True, "help_option_names": []},
+    add_help_option=False,
+)
+@click.argument("args", nargs=-1, type=click.UNPROCESSED)
+def data(args) -> None:
+    """``asim data list|path|fetch|verify|pack ...``; see ``asim data --help``.
+
+    Arguments are handled by :func:`argus_sim.datasets.main`.
+    """
+    from .datasets import main as run
+
+    run(list(args))
+
+
+main.add_command(data)

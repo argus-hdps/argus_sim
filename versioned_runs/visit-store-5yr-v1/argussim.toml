@@ -1,0 +1,42 @@
+# ArgusSim I five-year run (visit store v1, doi:10.5281/zenodo.24738336), as run on 2026-11-29 from argus_sim a347e2f.
+# As-delivered per-OTA PSFs: one distinct tolerancing unit per OTA, drawn (seed 1) from a pool of 1,259; throughput
+# factor 1.0 with the nominal relative illumination (sensor mean 0.862); image motion: DCR (solar SED), per-mount
+# optimal tracking rates, 0.3" per-axis jitter, polar alignment <= 15", flexure <= 5" at the platform edge, mount_seed 0.
+# McDonald Observatory. Seeing: HET DIMM 2004-2026 monthly medians (taken as zenith values), per-night lognormal
+# offset and 60 min drift, lambda^-0.2 from 500 nm; plus enclosure and window seeing (capped at 0.35") as a 5/3-power
+# sum. 2% per-ratchet camera downtime. Atmosphere: the physical McDonald profile (argus_sim.atmosphere_physical).
+# Run with run.sh from this directory; relative data paths resolve to argus_sim/data.
+sim_version = "argussim-i-delivered-5yr"
+nproc = 32  # machine settings of the original run; they do not change the results
+
+[telescope]
+throughput_loss = 1.0
+relative_illumination_path = "optics/relative_illumination_nominal.csv"
+# The per-OTA PSF tables and this assignment of them are not distributed.  With them, point this at the assignment
+# CSV (tel_id, band, psf_path); `asim psf-tables build` makes its sharpness cache (<assignment>.sharpness.npz).
+psf_assignment_path = "delivered1200.csv"
+image_motion = true
+tracking_rate = "optimal"
+jitter_rms_arcsec = 0.3
+jitter_axes = "both"
+dcr_sed = "blackbody:5772"
+polar_align_max_arcsec = 15.0
+flexure_edge_arcsec = 5.0
+mount_seed = 0
+
+[observatory]
+latitude = 30.6716
+longitude = -104.0215
+altitude = 2070
+atmosphere_file = "mcdonald_physical_atm.txt"
+seeing_model = "het"
+seeing_ref_wavelength_nm = 500.0
+enclosure_seeing_path = "site/enclosure_seeing_20260401.csv"
+enclosure_seeing_clip_arcsec = 0.35
+
+[uptime]
+engineering_uptime_prob = 0.98
+camera_downtime = true
+
+[survey]
+gpu_pool_fraction = 0.45  # machine setting (fraction of GPU memory per shard)

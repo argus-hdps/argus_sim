@@ -70,11 +70,20 @@ class Geometry:
             )
 
 
-def ratchet_rotation(mjd: float, theta_deg: float) -> np.ndarray:
-    """Return the ICRS-to-array rotation at ``mjd`` (UTC) with tracking angle ``theta_deg``, as the survey does."""
+def ratchet_rotation(mjd: float, theta_deg: float, site: dict | None = None) -> np.ndarray:
+    """Return the ICRS-to-array rotation at ``mjd`` (UTC) with tracking angle ``theta_deg``, as the survey does.
+
+    ``site`` gives the ``latitude`` and ``longitude`` (deg), e.g. ``SurveyRun.site`` or a run's
+    ``exact_manifest.json`` ``site``.  Without it the global configuration's site is used, which is the run's only
+    when its argussim.toml is loaded.  A store's own rotations are in ``ratchets.npz`` (``rotation`` at the first
+    exposure, ``rotation_mid`` at mid-ratchet).
+    """
+    from types import SimpleNamespace
+
     from ..tanseg_coverage import icrs_to_array_rotation
 
-    return icrs_to_array_rotation(atime.Time(mjd, format="mjd", scale="utc"), float(theta_deg))
+    config = None if site is None else SimpleNamespace(observatory=SimpleNamespace(**site))
+    return icrs_to_array_rotation(atime.Time(mjd, format="mjd", scale="utc"), float(theta_deg), config)
 
 
 def tile_frames(tanseg_id) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

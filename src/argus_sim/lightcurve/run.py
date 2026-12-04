@@ -66,6 +66,8 @@ class SurveyRun:
             for k, v in self.meta["depth"]["row_groups"].items()
         }
         self.periods = [*self.meta["periods"], "all"]
+        # latitude, longitude, altitude of the run; None for stores built before index.json recorded it
+        self.site = self.meta.get("site")
         r = self.store.load_npz("ratchets.npz")
         self.ratchets = tbl.Table({k: r[k] for k in r if r[k].ndim == 1})
         self._rot, self._rot_mid, self._moon = r["rotation"], r["rotation_mid"], r["moon_altaz"]
