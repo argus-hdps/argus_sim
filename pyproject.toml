@@ -58,6 +58,9 @@ moc = [
 gpu = [
     "cupy-cuda13x>=14.2 ; python_full_version >= '3.10'",
 ]
+mulens = [
+    "mulensmodel>=3.0",
+]
 
 
 [tool.pytest.ini_options]
