@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "If you use ArgusSim, please cite the ArgusSim I paper and this software."
+title: "ArgusSim: a survey simulator for the Argus Array"
+type: software
+version: 1.0.0
+doi: 10.5281/zenodo.24694958
+repository-code: "https://github.com/argus-hdps/argus_sim"
+license: MIT
+keywords:
+  - astronomy
+  - survey simulation
+  - time-domain astronomy
+  - light curves
+  - Argus Array
+authors:
+  - family-names: Corbett
+    given-names: Hank
+    affiliation: "University of North Carolina at Chapel Hill"
+    # orcid: "https://orcid.org/TODO"
+references:
+  - type: dataset
+    title: "ArgusSim visit store v1: the five-year as-delivered survey run"
+    doi: 10.5281/zenodo.24738336
+    license: CC-BY-4.0
+    authors:
+      - family-names: Corbett
+        given-names: Hank

@@ -1,0 +1,13 @@
+{
+  "title": "ArgusSim: a survey simulator for the Argus Array",
+  "upload_type": "software",
+  "license": "MIT",
+  "creators": [
+    {"name": "Corbett, Hank", "affiliation": "University of North Carolina at Chapel Hill"}
+  ],
+  "keywords": ["astronomy", "survey simulation", "time-domain astronomy", "light curves", "Argus Array"],
+  "related_identifiers": [
+    {"identifier": "https://github.com/argus-hdps/argus_sim", "relation": "isSupplementTo", "scheme": "url"},
+    {"identifier": "10.5281/zenodo.24738336", "relation": "isSourceOf", "resource_type": "dataset", "scheme": "doi"}
+  ]
+}
