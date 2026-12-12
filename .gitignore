@@ -105,6 +105,7 @@ cython_debug/
 
 # Project-specific config
 argussim.toml
+!versioned_runs/*/argussim.toml
 
 # Simulation output directories
 output_*/
@@ -129,6 +130,9 @@ src/argus_sim/data/*
 !src/argus_sim/data/throughputs/
 !src/argus_sim/data/layouts/
 !src/argus_sim/data/delivered_psf.fits
+!src/argus_sim/data/psf_sample/
+!src/argus_sim/data/optics/
+!src/argus_sim/data/site/
 
 # wget download artifacts in data dirs
 src/argus_sim/data/throughputs/wget-log*

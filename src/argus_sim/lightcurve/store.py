@@ -189,6 +189,24 @@ def run_identity(run_dir: str, files: list[str]) -> dict:
     }
 
 
+def run_site(manifest: dict) -> dict:
+    """Return the run's site (``latitude``, ``longitude``, ``altitude``) from its exact_manifest.json.
+
+    Runs written before the manifest recorded it fall back to the global configuration, with a warning: build from
+    the run's configuration directory so that it is the run's.
+    """
+    if manifest.get("site"):
+        return {k: float(manifest["site"][k]) for k in ("latitude", "longitude", "altitude")}
+    from .. import c
+
+    site = {k: float(getattr(c.observatory, k)) for k in ("latitude", "longitude", "altitude")}
+    log.warning(
+        f"The run's exact_manifest.json does not record its site; using the configuration's {site}. "
+        "The rotations are wrong unless that is the run's site (load its argussim.toml)."
+    )
+    return site
+
+
 def _stored_key(path: str) -> str | None:
     """Return the ``cache_key`` saved in an .npz, or None when the file or the key is missing."""
     if not os.path.isfile(path):
@@ -237,8 +255,8 @@ def _census(args):
         tid = d["tanseg_id"]
         pf = int(d["partial_from"])
         u, cnt = np.unique(tid, return_counts=True)
-        R = g.ratchet_rotation(scal["mjd_first"], scal["theta_deg"])
-        Rm = g.ratchet_rotation(scal["mjd_mid"], 0.0)
+        R = g.ratchet_rotation(scal["mjd_first"], scal["theta_deg"], _WORKER["site"])
+        Rm = g.ratchet_rotation(scal["mjd_mid"], 0.0, _WORKER["site"])
         chk = _check_masks(d, R, pf) if check else (0, 0)
         tb = np.unique(d["tel_id"].astype(np.int64) * 256 + d["band"].astype(np.int64))
         noise = d["noise"]
@@ -602,7 +620,7 @@ def build_index(
     git = capture_start_state()
     tp_table = throughput_table(bands, [str(b) for b in manifest["bands"]])
     nsigma = float(manifest.get("detection_snr", c.survey.detection_snr))
-    site = {k: float(getattr(c.observatory, k)) for k in ("latitude", "longitude", "altitude")}
+    site = run_site(manifest)
     identity = run_identity(run_dir, files)
     census_key = _digest(
         {"run": identity, "layout": geom.arrays(), "site": site, "check_every": int(check_every), "version": 1}
@@ -612,7 +630,7 @@ def build_index(
     ctx = mp.get_context("forkserver")
     universe = sh.tiles()["tanseg_id"]
     census_path = os.path.join(build_dir, "census.npz")
-    with ctx.Pool(workers, initializer=_init_worker, initargs=({"geom": geom.arrays()},)) as pool:
+    with ctx.Pool(workers, initializer=_init_worker, initargs=({"geom": geom.arrays(), "site": site},)) as pool:
         if _stored_key(census_path) == census_key:
             log.info("Reusing the census from an earlier build.")
             with np.load(census_path, allow_pickle=False) as z:
@@ -802,6 +820,7 @@ def build_index(
         "argus_sim_commit": git["git_hash"],
         "argus_sim": git,
         "run_identity": identity,
+        "site": site,
         "bands": bands,
         "zeropoints": band_zeropoints,
         "plan": {

@@ -84,6 +84,26 @@ instrument, site or survey parameters. `asim survey` runs the survey simulator o
 python -m argus_sim.lightcurve build RUN_DIR --out STORE
 ```
 
+## Data products
+
+The visit store of the ArgusSim I survey run is on Zenodo, not in the package. `asim data` downloads, unpacks
+and verifies it (against the product's sha256 manifest) into `$ARGUS_SIM_DATA`, by default
+`~/.cache/argus_sim`:
+
+```
+asim data list                          # registered products and whether they are installed
+asim data fetch visit-store-5yr-v1      # visit store v1 of the five-year run (6.7 GB)
+asim data path visit-store-5yr-v1       # where it is installed
+```
+
+A fetched store opens with `argus_sim.lightcurve.SurveyRun(path)`. For per-telescope PSFs,
+`telescope.psf_assignment_path = "sample"` draws the OTAs' tables from six representative ones shipped with the
+package (`src/argus_sim/data/psf_sample/PROVENANCE.md`).
+
+`versioned_runs/` holds the configuration and commands of each published run: `versioned_runs/visit-store-5yr-v1/`
+made the v1 store, which carries the same files under `config/`. The run's relative illumination and enclosure
+seeing ship in `argus_sim/data` (`optics/`, `site/`); its per-OTA PSF tables are not distributed.
+
 ## License
 
 MIT; see `LICENSE`. Copyright (c) 2026 The University of North Carolina at Chapel Hill.

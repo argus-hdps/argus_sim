@@ -14,6 +14,7 @@ import pytest
 
 from argus_sim.lightcurve import bin_lightcurve
 from argus_sim.lightcurve import depth as dp
+from argus_sim.lightcurve import geometry as g
 from argus_sim.lightcurve import store as st
 from argus_sim.lightcurve.run import night_status
 
@@ -294,3 +295,29 @@ def test_tile_depth_follows_the_run_ivar_convention():
     new = dp.tile_rows(1, sums, owned, counts, zp, ivar_scaled=True)[0][3]
     old = dp.tile_rows(1, sums, owned, counts, zp, ivar_scaled=False)[0][3]
     assert new - old == pytest.approx(2.5 * np.log10(60.0 / 30.5))  # one 60-s and one 1-s exposure: mean 30.5 s
+
+
+# --- site --------------------------------------------------------------------------------------------------------------
+
+MCD = {"latitude": 30.6716, "longitude": -104.0215, "altitude": 2070.0}
+
+
+def test_rotations_use_the_given_site_not_the_configuration():
+    """ratchet_rotation follows an explicit site; without one it is the configuration's (31.0, -104.0 by default)."""
+    from argus_sim import c
+
+    default = {k: float(getattr(c.observatory, k)) for k in ("latitude", "longitude", "altitude")}
+    mjd, theta = 62000.2, 3.0
+    assert np.allclose(g.ratchet_rotation(mjd, theta), g.ratchet_rotation(mjd, theta, default))
+    R = g.ratchet_rotation(mjd, theta, MCD)
+    assert np.allclose(R @ R.T, np.eye(3))
+    assert np.abs(R - g.ratchet_rotation(mjd, theta)).max() > 1e-3  # 0.33 deg of latitude is not negligible
+
+
+def test_the_store_takes_its_site_from_the_run(monkeypatch):
+    """The build reads the site from exact_manifest.json, and falls back to the configuration with a warning."""
+    warned = []
+    monkeypatch.setattr(st.log, "warning", warned.append)
+    assert st.run_site({"site": MCD}) == MCD and not warned
+    assert set(st.run_site({})) == {"latitude", "longitude", "altitude"}
+    assert "does not record its site" in warned[0]

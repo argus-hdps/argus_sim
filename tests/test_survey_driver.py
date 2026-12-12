@@ -263,6 +263,7 @@ _PHYSICS = {
     "min_moon_sep_deg": 5.0,
     "cadence": {"base_cadence_s": 60.0},
     "ivar_convention": {"version": 2},
+    "site": {"latitude": 30.6716, "longitude": -104.0215, "altitude": 2070.0},
 }
 
 
@@ -364,6 +365,7 @@ def test_merge_accepts_shards_that_differ_only_per_shard(tmp_path, monkeypatch):
         ("min_moon_sep_deg", 3.0),
         ("cadence", {"base_cadence_s": 30.0}),
         ("ivar_convention", {"version": 1}),
+        ("site", {"latitude": 31.0, "longitude": -104.0, "altitude": 2070.0}),
     ],
 )
 def test_merge_rejects_shards_with_different_physics(tmp_path, monkeypatch, key, value):

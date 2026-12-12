@@ -10,8 +10,12 @@ grid and averaged over the pixel phases, the same stamps survey.build_sharpness_
 The CSV has columns ``tel_id, band, psf_path``; a relative ``psf_path`` is relative to the CSV's directory.  Every
 OTA of the layout needs exactly one row, with the layout's band for that tel_id.
 
-    asim psf-tables make LAYOUT PSF_DIR OUT.csv [--seed N] [--options beta,rho,beta,rho]
+``psf_assignment_path = "sample"`` needs no file: the layout's OTAs draw (seed 0) from the small sample of tables
+shipped in ``data/psf_sample`` (see its PROVENANCE.md).
+
+    asim psf-tables make LAYOUT PSF_DIR OUT.csv [--seed N] [--options beta,rho,beta,rho]   # PSF_DIR may be "sample"
     asim psf-tables build                 # in a run directory: build its sharpness cache
+    asim psf-tables bin SRC.fits... --out DIR [--factor 2] [--npix 120]   # coarser, cropped copies of tables
 """
 
 from __future__ import annotations
@@ -28,7 +32,7 @@ from pathlib import Path
 import numpy as np
 
 from . import get_logger
-from .config import ConfigException
+from .config import _PACKAGE_DATA, ConfigException
 from .psf import DeliveredPSF
 
 log = get_logger(__name__)
@@ -37,6 +41,52 @@ CACHE_VERSION = 1
 # Blur RMS grid (arcsec) and major-axis angles (deg) of the image-motion axes (telescope.image_motion).
 BLUR_SIGMAS = np.array([0.0, 0.15, 0.3, 0.45, 0.6, 0.8, 1.05])
 BLUR_ANGLES = (0.0, 45.0, 90.0, 135.0)
+
+
+SAMPLE = "sample"  # psf_assignment_path / PSF_DIR value naming the packaged sample
+PSF_SAMPLE_DIR = Path(_PACKAGE_DATA) / "psf_sample"
+
+
+def sample_tables() -> list[Path]:
+    """Return the packaged sample of per-telescope PSF tables."""
+    return sorted(PSF_SAMPLE_DIR.glob("psf_*.fits"))
+
+
+def bin_psf_table(src: str | Path, dst: str | Path, factor: int, npix: int) -> None:
+    """Write ``src`` binned by ``factor`` per axis (OVERSAMP / factor) and cropped to ``npix`` samples, centred.
+
+    Binning sums whole blocks, so detector-pixel boundaries stay on sample boundaries; the crop removes the same
+    whole number of new pixels from each side, so pixel phases keep their meaning.  Other columns are copied.
+    """
+    from astropy.io import fits
+
+    with fits.open(src) as hdul:
+        hdu = hdul[1]
+        n, over = int(hdu.header["NPIX"]), int(hdu.header["OVERSAMP"])
+        if n % factor or over % factor:
+            raise ValueError(f"{src}: NPIX {n} and OVERSAMP {over} must both divide by {factor}")
+        new_over, m = over // factor, n // factor
+        lo = (m - npix) // 2
+        if npix > m or (m - npix) % 2 or lo % new_over:
+            raise ValueError(f"{src}: cannot crop {m} samples to {npix} on whole pixels of {new_over} samples")
+        rows = len(hdu.data)
+        img = np.asarray(hdu.data["PSF"], np.float64).reshape(rows, m, factor, m, factor).sum((2, 4))
+        img = img[:, lo : lo + npix, lo : lo + npix].reshape(rows, -1).astype(np.float32)
+        cols = []
+        for col in hdu.columns:
+            if col.name == "PSF":
+                cols.append(fits.Column("PSF", f"{npix * npix}E", array=img))
+            else:
+                cols.append(fits.Column(col.name, col.format, unit=col.unit, array=hdu.data[col.name]))
+        out = fits.BinTableHDU.from_columns(cols)
+        for k, v in hdu.header.items():
+            if k not in out.header and not k.startswith(("TTYPE", "TFORM", "TUNIT", "NAXIS", "TFIELDS")):
+                out.header[k] = v
+        out.header["OVERSAMP"] = (new_over, "samples per detector pixel")
+        out.header["NPIX"] = (npix, "image side, samples")
+        if "PIXSCALE" in out.header:
+            out.header["PIXSCALE"] = float(hdu.header["PIXSCALE"]) * factor
+        fits.HDUList([fits.PrimaryHDU(), out]).writeto(dst, overwrite=True)
 
 
 def load_psf_assignment(path: str | Path) -> dict[int, tuple[str, str]]:
@@ -331,7 +381,13 @@ def build_ota_sharpness(cfg, layout, seeings, phases, nproc: int | None = None) 
         raise ConfigException(
             "ee50_profile_path broadens the single PSF table; it does not apply with psf_assignment_path."
         )
-    paths = assigned_tables(layout, load_psf_assignment(tel.psf_assignment_path))
+    if tel.psf_assignment_path == SAMPLE:
+        assignment = {t: (b, p) for t, b, p in make_psf_assignment(layout, sample_tables(), seed=0)}
+        default_cache = os.path.join(cfg.output.output_dir, "psf_sample.sharpness.npz")
+    else:
+        assignment = load_psf_assignment(tel.psf_assignment_path)
+        default_cache = f"{tel.psf_assignment_path}.sharpness.npz"
+    paths = assigned_tables(layout, assignment)
     bands = [str(b) for b in layout.band]
     psf_kwargs = dict(
         plate_scale=float(tel.plate_scale),
@@ -342,7 +398,8 @@ def build_ota_sharpness(cfg, layout, seeings, phases, nproc: int | None = None) 
     )
     blur = (BLUR_SIGMAS, BLUR_ANGLES) if tel.image_motion else None
     key = _cache_key(paths, bands, layout.tel_id, psf_kwargs, seeings, phases, blur)
-    cache = tel.psf_sharpness_cache or f"{tel.psf_assignment_path}.sharpness.npz"
+    cache = tel.psf_sharpness_cache or default_cache
+    os.makedirs(os.path.dirname(os.path.abspath(cache)), exist_ok=True)
     if os.path.exists(cache):
         tab = OtaSharpness.load(cache)
         if tab.key == key:
@@ -393,20 +450,32 @@ def main(argv=None) -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     mk = sub.add_parser("make", help="assign the PSF tables in a directory to a layout's OTAs")
     mk.add_argument("layout", help="registered ring layout, e.g. A170r_1200")
-    mk.add_argument("psf_dir", help="directory of PSF tables (psf_*.fits)")
+    mk.add_argument("psf_dir", help='directory of PSF tables (psf_*.fits), or "sample" for the packaged sample')
     mk.add_argument("out", help="assignment CSV to write")
     mk.add_argument("--seed", type=int, default=0)
     mk.add_argument("--options", default="beta,rho,beta,rho", help="filter cycle (filter_strategy.options)")
     mk.add_argument("--pattern", default="psf_*.fits")
     bd = sub.add_parser("build", help="build the per-OTA sharpness cache for the run directory's argussim.toml")
     bd.add_argument("--nproc", type=int, default=None)
+    bn = sub.add_parser("bin", help="write binned, cropped copies of PSF tables")
+    bn.add_argument("src", nargs="+")
+    bn.add_argument("--out", required=True, help="output directory (same file names)")
+    bn.add_argument("--factor", type=int, default=2, help="samples binned per axis")
+    bn.add_argument("--npix", type=int, default=120, help="samples per side after binning")
     a = ap.parse_args(argv)
+
+    if a.cmd == "bin":
+        os.makedirs(a.out, exist_ok=True)
+        for s in a.src:
+            bin_psf_table(s, os.path.join(a.out, os.path.basename(s)), a.factor, a.npix)
+        print(f"{len(a.src)} tables -> {a.out}")
+        return
 
     from .coverage_exact import Layout
 
     if a.cmd == "make":
         layout = Layout.from_config(a.layout, a.options.split(","))
-        files = sorted(Path(a.psf_dir).glob(a.pattern))
+        files = sample_tables() if a.psf_dir == SAMPLE else sorted(Path(a.psf_dir).glob(a.pattern))
         rows = make_psf_assignment(layout, [f.resolve() for f in files], seed=a.seed)
         write_psf_assignment(rows, a.out)
         print(f"{len(rows)} OTAs <- {len(files)} tables -> {a.out}")

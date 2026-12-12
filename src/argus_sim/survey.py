@@ -917,6 +917,7 @@ class Survey:
                 "fraction_of_ratchets_to_run": cfg.survey.fraction_of_ratchets_to_run,
             },
             "min_moon_sep_deg": cfg.survey.min_moon_sep,
+            "site": {k: float(getattr(cfg.observatory, k)) for k in ("latitude", "longitude", "altitude")},
             "detection_snr": cfg.survey.detection_snr,
             "git_start": capture_start_state(),
             "psf_model": cfg.telescope.psf_model,
