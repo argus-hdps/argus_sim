@@ -8,8 +8,8 @@ sky, with its time, band, camera, airmass, throughput, field angle, seeing and b
 draws simulated photometry for any light-curve model.
 
 - Code: ArgusSim v1.0.0, [doi:10.5281/zenodo.24694958](https://doi.org/10.5281/zenodo.24694958). The run was made
-  with argus_sim commit `a347e2f`.
-- Store format: version 3, SIZE_TBD GB, NFILES_TBD files (`manifest.json` lists each with its size and SHA-256;
+  with argus_sim commit `a347e2f` and this store built from it with commit `df3b3af`.
+- Store format: version 3, 6.68 GB, 176 files (`manifest.json` lists each with its size and SHA-256;
   `schema.json` describes every file and column).
 - Run: `delivered-5yr-2028-mcd-r3`; 1,827 planned nights, of which 1,248 were observed after weather; 43,224
   ratchets (16-minute pointing blocks): 37,925 of 60 s exposures and 5,299 of 1 s exposures.
@@ -50,12 +50,12 @@ tutorial notebook `notebooks/tutorial_survey_data.ipynb` in the ArgusSim reposit
 |------|------|----------|
 | `pairs/shard_NNNN.parquet` (166) | 6.59 GB | one row per pair (below), 2.47 billion rows |
 | `depth.parquet` | 70.7 MB | 5-sigma depth per tile, band and period (each half-year and the whole run) |
-| `ratchets.parquet` | TBD | per-ratchet times, rotations and conditions |
-| `tiles.parquet` | TBD | each tile's centre and where its rows are in `pairs/` (116,695 tiles) |
-| `nights.parquet` | 0.30 MB | night summaries per band and for the two-band combination |
-| `layout.parquet` | TBD | the 1,200 cameras: axes, fields and bands |
-| `index.json` | TBD | metadata, zero points, provenance and build checks |
-| `schema.json` | TBD | every file, column (type, unit, UCD, description) and `index.json` key; conventions; the tile system |
+| `ratchets.parquet` | 10.8 MB | per-ratchet times, rotations and conditions |
+| `tiles.parquet` | 2.0 MB | each tile's centre and where its rows are in `pairs/` (116,695 tiles) |
+| `nights.parquet` | 0.31 MB | night summaries per band and for the two-band combination |
+| `layout.parquet` | 0.05 MB | the 1,200 cameras: axes, fields and bands |
+| `index.json` | 0.09 MB | metadata, zero points, provenance and build checks |
+| `schema.json` | 0.03 MB | every file, column (type, unit, UCD, description) and `index.json` key; conventions; the tile system |
 | `config/argussim.toml`, `config/run.sh` | | the run's configuration and the commands that made it and this store |
 | `manifest.json` | | size and SHA-256 of every file above |
 
