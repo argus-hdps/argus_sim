@@ -12,6 +12,8 @@ import numpy as np
 import pytest
 
 from argus_sim.lightcurve import SurveyRun
+from argus_sim.lightcurve import schema as sc
+from argus_sim.lightcurve import store as st
 
 RUN = os.path.expanduser(os.environ.get("ARGUS_LC_RUN", ""))
 needs_run = pytest.mark.needs_lc_run
@@ -255,10 +257,11 @@ def test_partial_row_count_and_ota_flags_match_the_pairs(store):
     idx = json.load(open(os.path.join(store, "index.json")))
     pairs = [pq.read_table(os.path.join(store, "pairs", f)) for f in sorted(os.listdir(os.path.join(store, "pairs")))]
     assert idx["n_partial_rows"] == sum(int(np.sum(t.column("partial").to_numpy())) for t in pairs)
-    r = np.load(os.path.join(store, "ratchets.npz"))
-    lay = np.load(os.path.join(store, "layout.npz"))
-    flags = np.unpackbits(r["ota_recorded"], axis=1, count=len(lay["tel_id"])).astype(bool)
-    row_of = {int(t): i for i, t in enumerate(lay["tel_id"])}
+    r = st.read_ratchets(pq.read_table(os.path.join(store, "ratchets.parquet")))
+    lay = pq.read_table(os.path.join(store, "layout.parquet"))
+    flags = r["ota_recorded"]
+    assert flags.dtype == bool and flags.shape == (len(r["ratchet"]), lay.num_rows)
+    row_of = {int(t): i for i, t in enumerate(lay.column("tel_id").to_numpy())}
     seen = np.zeros_like(flags)
     for t in pairs:
         rp = np.searchsorted(r["ratchet"], t.column("ratchet").to_numpy())
@@ -281,7 +284,10 @@ def test_a_store_without_a_span_opens(store, tmp_path):
 
 @needs_run
 def test_tiles_sharing_a_row_group_are_read_once(store):
-    t = np.load(os.path.join(store, "tiles.npz"))
+    import pyarrow.parquet as pq
+
+    tt = pq.read_table(os.path.join(store, "tiles.parquet"))
+    t = {k: tt.column(k).to_numpy() for k in tt.column_names}
     key = t["shard"].astype(np.int64) * 2**32 + t["row_group"]
     _, first, cnt = np.unique(key, return_index=True, return_counts=True)
     if not np.any(cnt > 1):
@@ -302,3 +308,86 @@ def test_close_releases_the_open_files(store):
         r.depth_map(r.bands[0])
         assert r._shards and r._depth is not None
     assert not r._shards and r._depth is None
+
+
+# --- format 3: Parquet tables, column metadata, schema.json -----------------------------------------------------------
+
+
+@needs_run
+def test_every_parquet_column_is_described_in_schema_json(store):
+    """Every column written has unit/ucd/description metadata and an entry in schema.json, and vice versa."""
+    import pyarrow.parquet as pq
+
+    doc = json.load(open(os.path.join(store, "schema.json")))
+    idx = json.load(open(os.path.join(store, "index.json")))
+    assert doc["format_version"] == idx["format_version"] == st.FORMAT_VERSION
+    man = json.load(open(os.path.join(store, "manifest.json")))
+    assert "schema.json" in {f["path"] for f in man["files"]}
+    assert not any(f["path"].endswith(".npz") for f in man["files"])
+    paths = {"pairs/shard_0000.parquet": "pairs/shard_NNNN.parquet"}
+    for rel in (
+        "pairs/shard_0000.parquet",
+        "depth.parquet",
+        "nights.parquet",
+        "tiles.parquet",
+        "ratchets.parquet",
+        "layout.parquet",
+    ):
+        s = pq.read_schema(os.path.join(store, rel))
+        entry = doc["files"][paths.get(rel, rel)]
+        assert [c["name"] for c in entry["columns"]] == s.names, rel
+        for f in s:
+            md = sc.field_metadata(f)
+            assert set(md) == {"unit", "ucd", "description"}, (rel, f.name)
+            if rel != "nights.parquet":
+                assert md["description"], (rel, f.name)
+        assert b"table_meta_yaml" in s.metadata
+    assert set(idx) <= set(doc["files"]["index.json"]["keys"])
+
+
+@needs_run
+def test_astropy_reads_units_and_descriptions(store):
+    from astropy.table import Table
+
+    t = Table.read(os.path.join(store, "depth.parquet"))
+    assert str(t["ra"].unit) == "deg" and str(t["limmag"].unit) == "mag"
+    assert "detection limit" in t["limmag"].description
+    r = Table.read(os.path.join(store, "ratchets.parquet"))
+    assert str(r["mjd_first"].unit) == "d" and r["ota_recorded"].dtype == bool and r["ota_recorded"].ndim == 2
+    lay = Table.read(os.path.join(store, "layout.parquet"))
+    assert set(lay["band"]) <= {"beta", "rho", ""}
+
+
+@needs_run
+def test_a_format_2_store_reads_the_same(store, run, tmp_path):
+    """A store with format 2's .npz tables gives the same visits."""
+    import pyarrow.parquet as pq
+
+    old = str(tmp_path / "v2")
+    shutil.copytree(store, old)
+    r = st.read_ratchets(pq.read_table(os.path.join(old, "ratchets.parquet")))
+    r["ota_recorded"] = np.packbits(r["ota_recorded"], axis=1)
+    np.savez(os.path.join(old, "ratchets.npz"), **r)
+    geom, band = st.read_layout(pq.read_table(os.path.join(old, "layout.parquet")))
+    idx = json.load(open(os.path.join(old, "index.json")))
+    bot = np.full(int(geom.tel_id.max()) + 1, -1, np.int8)
+    bot[geom.tel_id] = [-1 if b is None else idx["bands"].index(b) for b in band]
+    np.savez(os.path.join(old, "layout.npz"), **geom.arrays(), band_of_tel=bot)
+    tt = pq.read_table(os.path.join(old, "tiles.parquet"))
+    np.savez(
+        os.path.join(old, "tiles.npz"),
+        **{k: tt.column(k).to_numpy() for k in ("tanseg_id", "shard", "row_group", "offset", "n_rows")},
+    )
+    for rel in ("ratchets.parquet", "layout.parquet", "tiles.parquet", "schema.json"):
+        os.remove(os.path.join(old, rel))
+    idx["format_version"] = 2
+    with open(os.path.join(old, "index.json"), "w") as f:
+        json.dump(idx, f)
+    with SurveyRun(old) as r2:
+        for ra, dec in _points(run, 3):
+            a, b = run.visits(ra, dec), r2.visits(ra, dec)
+            assert len(a) == len(b) > 0
+            for col in a.colnames:
+                np.testing.assert_array_equal(np.asarray(a[col]), np.asarray(b[col]))
+            ta, tb = run.night_log(ra, dec), r2.night_log(ra, dec)
+            assert list(ta["status"]) == list(tb["status"])

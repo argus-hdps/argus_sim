@@ -13,9 +13,13 @@ A run is written in time order (``epochs/ratchet_NNNNNNN.npz``), but a light cur
 
 Finished stages are kept under a key of their inputs (the run, the layout, the site, the throughput table and the
 build settings), so an interrupted build resumes where it stopped and a build with other inputs starts again. The
-store directory holds everything a user needs (``index.json``, ``ratchets.npz``, ``layout.npz``, ``tiles.npz``,
-``pairs/``, ``depth.parquet``, ``nights.parquet``, ``manifest.json``); ``build/`` is scratch space and is not part
-of it.
+store directory holds everything a user needs (``index.json``, ``schema.json``, ``ratchets.parquet``,
+``layout.parquet``, ``tiles.parquet``, ``pairs/``, ``depth.parquet``, ``nights.parquet``, ``manifest.json``);
+``build/`` is scratch space and is not part of it. Every Parquet column carries its unit, UCD and description
+(``schema``), and ``schema.json`` describes every file, column and ``index.json`` key.
+
+Format 3 replaced format 2's ``ratchets.npz``, ``layout.npz`` and ``tiles.npz`` by Parquet tables and added the
+column metadata and ``schema.json``; ``SurveyRun`` reads both.
 """
 
 from __future__ import annotations
@@ -41,10 +45,12 @@ from .. import skymap_shim as sh
 from ..throughput import canonical_band
 from . import depth as dp
 from . import geometry as g
+from . import schema as sc
 
 log = get_logger(__name__)
 
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
+READABLE_FORMATS = (2, 3)
 RATCHET_KEYS = (
     "ratchet",
     "mjd_first",
@@ -320,10 +326,24 @@ def _compact_shard(shard: int, out: str, side: str, tmp: str) -> dict:
     return summary
 
 
+_PAIR_FILE_SCHEMA = None
+
+
+def _pair_file_schema() -> pa.Schema:
+    """PAIR_SCHEMA with the column definitions and file metadata (``schema``) attached."""
+    global _PAIR_FILE_SCHEMA
+    if _PAIR_FILE_SCHEMA is None:
+        s = sc.schema("pairs")
+        if not s.equals(PAIR_SCHEMA, check_metadata=False):
+            raise RuntimeError("schema.PAIRS does not match PAIR_SCHEMA.")
+        _PAIR_FILE_SCHEMA = s
+    return _PAIR_FILE_SCHEMA
+
+
 def _pair_writer(path: str) -> pq.ParquetWriter:
     return pq.ParquetWriter(
         path,
-        PAIR_SCHEMA,
+        _pair_file_schema(),
         compression="zstd",
         compression_level=6,
         use_dictionary=["tel_id"],
@@ -715,7 +735,8 @@ def build_index(
                 "fast_cadence_s": fast_cadence_s,
                 "ivar_scaled": ivar_scaled,
                 "nsigma": nsigma,
-                "version": 1,
+                "version": 2,
+                "format_version": FORMAT_VERSION,
             }
         )
 
@@ -788,19 +809,15 @@ def build_index(
     ):
         _remove_compact_outputs(index_dir, build_dir, n_shards)
         raise RuntimeError("The compact shards do not hold the planned tiles.")
-    _write_atomic_npz(
-        os.path.join(index_dir, "tiles.npz"),
-        compressed=True,
-        tanseg_id=tiles["tanseg_id"].astype(np.int32),
-        shard=tiles["shard"].astype(np.int32),
-        row_group=tiles["row_group"].astype(np.int32),
-        offset=tiles["offset"].astype(np.int32),
-        n_rows=tiles["n_rows"].astype(np.int64),
-    )
-    _write_atomic_npz(os.path.join(index_dir, "ratchets.npz"), compressed=True, **rat)
-    _write_atomic_npz(os.path.join(index_dir, "layout.npz"), **geom.arrays(), band_of_tel=band_of_tel)
+    for stale in ("tiles.npz", "ratchets.npz", "layout.npz"):  # format 2 files left by an earlier build
+        if os.path.isfile(os.path.join(index_dir, stale)):
+            os.remove(os.path.join(index_dir, stale))
+    write_tiles(os.path.join(index_dir, "tiles.parquet"), tiles)
+    write_ratchets(os.path.join(index_dir, "ratchets.parquet"), rat, len(geom.tel_id))
+    write_layout(os.path.join(index_dir, "layout.parquet"), geom, band_of_tel, bands)
     depth_groups = _write_depth(os.path.join(index_dir, "depth.parquet"), summaries, bands, labels)
-    _write_nights(run_dir, os.path.join(index_dir, "nights.parquet"))
+    nights_columns = _write_nights(run_dir, os.path.join(index_dir, "nights.parquet"))
+    sc.write(index_dir, FORMAT_VERSION, n_ota=len(geom.tel_id), nights_columns=nights_columns)
 
     span = _read_json(os.path.join(run_dir, "span_summary.json"))
     for p in glob.glob(os.path.join(index_dir, "pairs", "shard_*.parquet")):
@@ -811,8 +828,9 @@ def build_index(
     index = {
         "format_version": FORMAT_VERSION,
         "format": (
-            "parquet shards; a row group holds one tile or a run of small consecutive tiles (tiles.npz gives the "
-            "shard, row group, offset and row count of each tile); rows in ratchet order within a tile"
+            "parquet shards; a row group holds one tile or a run of small consecutive tiles (tiles.parquet gives the "
+            "shard, row group, offset and row count of each tile); rows in ratchet order within a tile; every file "
+            "and column is described in schema.json"
         ),
         "created_utc": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
         "source_run": os.path.basename(run_dir),
@@ -852,11 +870,11 @@ def build_index(
         "layout": _layout_info(layout),
         "moon_mask": {
             "min_moon_sep_deg": float(c.survey.min_moon_sep),
-            "moon_altaz": "Moon unit vector (north, east, up) at mid-ratchet, in ratchets.npz",
+            "moon_altaz": "Moon unit vector (north, east, up) at mid-ratchet: ratchets.parquet moon_north, moon_east, moon_up",
         },
         "ota_recorded": (
-            "ratchets.npz ota_recorded: per ratchet, np.packbits of one flag per layout.npz OTA row, set when the "
-            "OTA has at least one pair row in the ratchet"
+            "ratchets.parquet ota_recorded: per ratchet, one flag per layout.parquet row (in row order), set when "
+            "the OTA has at least one pair row in the ratchet"
         ),
         "depth": {
             "file": "depth.parquet",
@@ -935,21 +953,8 @@ def _write_depth(path: str, summaries: list, bands: list[str], labels: list[str]
     cols = {k: np.concatenate([s[f"depth_{k}"] for s in summaries]) for k in dp.DEPTH_COLUMNS}
     periods = [*labels, "all"]
     ra, dec = sh.tile_center(cols["tanseg_id"])
-    schema = pa.schema(
-        [
-            ("band", pa.string()),
-            ("period", pa.string()),
-            ("tanseg_id", pa.int32()),
-            ("ra", pa.float64()),
-            ("dec", pa.float64()),
-            ("limmag", pa.float32()),
-            ("covered_fraction", pa.float32()),
-            ("n_nights", pa.int32()),
-            ("n_slots_60", pa.int64()),
-            ("n_slots_1", pa.int64()),
-            ("n_frames", pa.int64()),
-        ]
-    )
+    lens = {"band": max(len(b) for b in bands), "period": max(len(p) for p in periods)}
+    schema = sc.with_file_metadata(sc.schema("depth"), "depth", lens)
     groups = {}
     tmp = path + ".tmp"
     with pq.ParquetWriter(tmp, schema, compression="zstd", compression_level=6) as w:
@@ -974,8 +979,11 @@ def _write_depth(path: str, summaries: list, bands: list[str], labels: list[str]
     return groups
 
 
-def _write_nights(run_dir: str, path: str) -> None:
-    """Write nights.parquet: the run's night_summary.csv with the columns of night_record_stats.csv joined on night."""
+def _write_nights(run_dir: str, path: str) -> list[str]:
+    """Write nights.parquet: the run's night_summary.csv with the columns of night_record_stats.csv joined on night.
+
+    Returns its column names.
+    """
     import pandas as pd
 
     src = os.path.join(run_dir, "night_summary.csv")
@@ -988,8 +996,113 @@ def _write_nights(run_dir: str, path: str) -> None:
         st = st[["night", *[c for c in st.columns if c not in df.columns]]]
         df = df.merge(st, on="night", how="left")
     tmp = path + ".tmp"
-    pq.write_table(pa.Table.from_pandas(df, preserve_index=False), tmp, compression="zstd")
+    table = sc.annotate(pa.Table.from_pandas(df, preserve_index=False), "nights")
+    pq.write_table(table, tmp, compression="zstd")
     os.replace(tmp, path)
+    return list(table.column_names)
+
+
+def _write_table(path: str, kind: str, data: dict, n_ota: int | None = None, lens: dict | None = None) -> None:
+    """Write one store table of kind ``kind`` (``schema.FILES``) from ``data`` (column name -> array), atomically."""
+    s = sc.schema(kind, n_ota=n_ota)
+    if lens:
+        s = sc.with_file_metadata(s, kind, lens)
+    arrays = []
+    for f in s:
+        v = data[f.name]
+        if pa.types.is_fixed_size_list(f.type):
+            v = np.asarray(v, f.type.value_type.to_pandas_dtype())
+            arrays.append(
+                pa.FixedSizeListArray.from_arrays(pa.array(v.reshape(-1), f.type.value_type), f.type.list_size)
+            )
+        else:
+            arrays.append(pa.array(v, f.type))
+    tmp = path + ".tmp"
+    pq.write_table(pa.Table.from_arrays(arrays, schema=s), tmp, compression="zstd", compression_level=6)
+    os.replace(tmp, path)
+
+
+def write_tiles(path: str, tiles: dict) -> None:
+    """Write tiles.parquet from the tile index (tanseg_id, shard, row_group, offset, n_rows)."""
+    ra, dec = sh.tile_center(np.asarray(tiles["tanseg_id"]))
+    _write_table(path, "tiles", dict(tiles, ra_center=np.asarray(ra), dec_center=np.asarray(dec)))
+
+
+def write_ratchets(path: str, rat: dict, n_ota: int) -> None:
+    """Write ratchets.parquet from the per-ratchet arrays.
+
+    The rotations are (n, 3, 3), moon_altaz (n, 3), and ota_recorded either np.packbits of one flag per layout row
+    (n, ceil(n_ota / 8)) or the flags themselves (n, n_ota).
+    """
+    data = {k: rat[k] for k in (*RATCHET_KEYS, "period")}
+    for name in ("rotation", "rotation_mid"):
+        R = np.asarray(rat[name], np.float64)
+        for i in range(3):
+            for j in range(3):
+                data[f"{name}_{i}{j}"] = R[:, i, j]
+    moon = np.asarray(rat["moon_altaz"], np.float64)
+    for k, a in enumerate(("north", "east", "up")):
+        data[f"moon_{a}"] = moon[:, k]
+    rec = np.asarray(rat["ota_recorded"])
+    if rec.dtype != bool:
+        rec = np.unpackbits(rec, axis=1, count=n_ota).astype(bool)
+    if rec.shape[1] != n_ota:
+        raise ValueError(f"ota_recorded has {rec.shape[1]} flags per ratchet; the layout has {n_ota} OTAs.")
+    _write_table(path, "ratchets", dict(data, ota_recorded=rec), n_ota=n_ota)
+
+
+def write_layout(path: str, geom: g.Geometry, band_of_tel: np.ndarray, bands: list[str]) -> None:
+    """Write layout.parquet: one row per OTA of ``geom``, with its band (``band_of_tel`` indexes ``bands``)."""
+    b = np.asarray(band_of_tel)[geom.tel_id]
+    data = {
+        "tel_id": geom.tel_id,
+        "subarray": geom.subarray,
+        "band": [bands[int(k)] if k >= 0 else None for k in b],
+        "tan_half_long": np.full(len(geom.tel_id), geom.tl),
+        "tan_half_short": np.full(len(geom.tel_id), geom.ts),
+    }
+    for name, A in (("axis", geom.C), ("e_long", geom.et), ("e_short", geom.er)):
+        for k, a in enumerate(("north", "east", "up")):
+            data[f"{name}_{a}"] = A[:, k]
+    _write_table(path, "layout", data, lens={"band": max(len(x) for x in bands)})
+
+
+def read_layout(table) -> tuple[g.Geometry, np.ndarray]:
+    """Return (Geometry, band name per layout row, None for an OTA without records) from a layout.parquet table."""
+    col = {n: table.column(n).to_numpy(zero_copy_only=False) for n in table.column_names}
+
+    def vec(name):
+        return np.stack([np.asarray(col[f"{name}_{a}"], np.float64) for a in ("north", "east", "up")], axis=-1)
+
+    tl, ts = np.unique(col["tan_half_long"]), np.unique(col["tan_half_short"])
+    if len(tl) != 1 or len(ts) != 1:
+        raise ValueError("layout.parquet: the half-field tangents differ between OTAs.")
+    geom = g.Geometry(col["tel_id"], col["subarray"], vec("axis"), vec("e_long"), vec("e_short"), tl[0], ts[0])
+    return geom, col["band"]
+
+
+def read_ratchets(table) -> dict:
+    """Return the per-ratchet arrays of a ratchets.parquet table in the format-2 layout.
+
+    Scalars as 1-d arrays, ``rotation`` and ``rotation_mid`` (n, 3, 3), ``moon_altaz`` (n, 3) and ``ota_recorded``
+    (n, n_ota) bool.
+    """
+    out = {}
+    names = table.column_names
+    for n in names:
+        if n == "ota_recorded" or n.startswith(("rotation_", "moon_")):
+            continue
+        out[n] = table.column(n).to_numpy()
+    for name in ("rotation", "rotation_mid"):
+        out[name] = np.stack(
+            [np.stack([table.column(f"{name}_{i}{j}").to_numpy() for j in range(3)], -1) for i in range(3)], -2
+        )
+    out["moon_altaz"] = np.stack([table.column(f"moon_{a}").to_numpy() for a in ("north", "east", "up")], -1)
+    if "ota_recorded" in names:
+        col = table.column("ota_recorded").combine_chunks()
+        size = col.type.list_size
+        out["ota_recorded"] = col.flatten().to_numpy(zero_copy_only=False).astype(bool).reshape(-1, size)
+    return out
 
 
 def write_manifest(index_dir: str) -> dict:

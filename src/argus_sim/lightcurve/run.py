@@ -14,7 +14,7 @@ from ..throughput import canonical_band
 from . import geometry as g
 from . import photometry
 from .storage import Storage
-from .store import FORMAT_VERSION, build_index, dequantise
+from .store import READABLE_FORMATS, build_index, dequantise, read_layout, read_ratchets
 
 SLOT_S = 60.0
 DAY_S = 86400.0
@@ -52,9 +52,10 @@ class SurveyRun:
                 "--out STORE_DIR"
             )
         self.meta = json.loads(self.store.read_bytes("index.json"))
-        if self.meta["format_version"] != FORMAT_VERSION:
+        if self.meta["format_version"] not in READABLE_FORMATS:
             raise ValueError(
-                f"The visit store has format {self.meta['format_version']}; this code reads format {FORMAT_VERSION}. "
+                f"The visit store has format {self.meta['format_version']}; this code reads formats "
+                f"{', '.join(map(str, READABLE_FORMATS))}. "
                 "Rebuild it with: python -m argus_sim.lightcurve build RUN_DIR --out STORE_DIR"
             )
         self.bands = [canonical_band(b) for b in self.meta["bands"]]
@@ -68,10 +69,12 @@ class SurveyRun:
         self.periods = [*self.meta["periods"], "all"]
         # latitude, longitude, altitude of the run; None for stores built before index.json recorded it
         self.site = self.meta.get("site")
-        r = self.store.load_npz("ratchets.npz")
+        v2 = self.meta["format_version"] == 2  # ratchets, layout and tiles in .npz files
+        r = self.store.load_npz("ratchets.npz") if v2 else read_ratchets(self.store.load_table("ratchets.parquet"))
         self.ratchets = tbl.Table({k: r[k] for k in r if r[k].ndim == 1})
         self._rot, self._rot_mid, self._moon = r["rotation"], r["rotation_mid"], r["moon_altaz"]
-        self._ota_recorded = r.get("ota_recorded")  # absent from stores built before the flags
+        # (n_ratchets, n_ota) bool; absent from stores built before the flags; format 2 packs the bits
+        self._ota_recorded = r.get("ota_recorded")
         self._ratchet_ids = np.asarray(r["ratchet"], np.int64)
         self._transparency = np.asarray(r["transparency"], np.float64)
         n_slots = np.asarray(r["n_epochs"]) * np.asarray(r["exptime_s"]) / SLOT_S
@@ -82,10 +85,22 @@ class SurveyRun:
         # mjd_first is the mid-time of the first dark base-cadence window (coverage_exact.Schedule.exposures),
         # also for fast-cadence ratchets
         self._slot0 = np.asarray(r["mjd_first"], np.float64) - 0.5 * SLOT_S / DAY_S
-        lay = self.store.load_npz("layout.npz")
-        self.geometry = g.Geometry(**{k: lay[k] for k in ("tel_id", "subarray", "C", "et", "er", "tl", "ts")})
-        self._band_of_tel = lay["band_of_tel"].astype(np.int64)
-        self._tiles = self.store.load_npz("tiles.npz")
+        if v2:
+            lay = self.store.load_npz("layout.npz")
+            self.geometry = g.Geometry(**{k: lay[k] for k in ("tel_id", "subarray", "C", "et", "er", "tl", "ts")})
+            self._band_of_tel = lay["band_of_tel"].astype(np.int64)
+            self._tiles = self.store.load_npz("tiles.npz")
+        else:
+            self.geometry, ota_band = read_layout(self.store.load_table("layout.parquet"))
+            band_index = {b: k for k, b in enumerate(self.bands)}
+            self._band_of_tel = np.full(int(self.geometry.tel_id.max()) + 1, -1, np.int64)
+            self._band_of_tel[self.geometry.tel_id] = [
+                -1 if b is None else band_index[canonical_band(b)] for b in ota_band
+            ]
+            t = self.store.load_table("tiles.parquet")
+            self._tiles = {k: t.column(k).to_numpy() for k in t.column_names}
+        if self._ota_recorded is not None and self._ota_recorded.dtype != bool:
+            self._ota_recorded = np.unpackbits(self._ota_recorded, axis=1, count=len(self.geometry.tel_id)).astype(bool)
         self._quant = self.meta["quantisation"]["sigma_bkg_e"]
         self._tp_table = self.meta["throughput_table"]
         self._shards: dict = {}
@@ -387,7 +402,7 @@ class SurveyRun:
           every OTA it was in recorded nothing in that ratchet (camera downtime).
         - ``unrecorded``: the position has no record and the store cannot say why: it was built from part of the run
           (``complete_run`` false and the position outside the indexed tiles or ratchets), or it predates the
-          per-ratchet OTA flags (``ratchets.npz`` ``ota_recorded``) and the run may have had camera downtime.
+          per-ratchet OTA flags (``ratchets.parquet`` ``ota_recorded``) and the run may have had camera downtime.
         - ``not_in_footprint``: no ratchet that night put the position inside an OTA field.
 
         ``n_slots`` counts the night's visit rows and ``n_fast_slots`` those that are fast slots. A night where the
@@ -470,7 +485,7 @@ class SurveyRun:
             if self._ota_recorded is None:
                 up = np.ones_like(inside)
             else:
-                up = np.unpackbits(self._ota_recorded[r], axis=1, count=n_ota).astype(bool)
+                up = self._ota_recorded[r]
             rec[s0 : s0 + chunk] = (inside & up).any(1)
             unrec[s0 : s0 + chunk] = (inside & ~up).any(1)
         return rec, unrec

@@ -202,12 +202,12 @@ def test_binning_keeps_sources_apart():
 
 def test_manifest_skips_temporary_files(tmp_path):
     """Temporary files from an interrupted build stay out of the manifest."""
-    for name in ("tiles.npz", "tiles.npz.tmp.npz", "index.json.tmp"):
+    for name in ("tiles.parquet", "tiles.npz.tmp.npz", "index.json.tmp"):
         (tmp_path / name).write_bytes(b"x")
     (tmp_path / "build").mkdir()
     (tmp_path / "build" / "census.npz").write_bytes(b"x")
     man = st.write_manifest(str(tmp_path))
-    assert [f["path"] for f in man["files"]] == ["tiles.npz"]
+    assert [f["path"] for f in man["files"]] == ["tiles.parquet"]
 
 
 # --- at most a window of extracted ratchets in flight -----------------------------------------------------------------

@@ -75,8 +75,8 @@ def ratchet_rotation(mjd: float, theta_deg: float, site: dict | None = None) -> 
 
     ``site`` gives the ``latitude`` and ``longitude`` (deg), e.g. ``SurveyRun.site`` or a run's
     ``exact_manifest.json`` ``site``.  Without it the global configuration's site is used, which is the run's only
-    when its argussim.toml is loaded.  A store's own rotations are in ``ratchets.npz`` (``rotation`` at the first
-    exposure, ``rotation_mid`` at mid-ratchet).
+    when its argussim.toml is loaded.  A store's own rotations are in ``ratchets.parquet`` (``rotation_ij`` at the
+    first exposure, ``rotation_mid_ij`` at mid-ratchet).
     """
     from types import SimpleNamespace
 
