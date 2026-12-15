@@ -3,7 +3,8 @@
   "upload_type": "software",
   "license": "MIT",
   "creators": [
-    {"name": "Corbett, Hank", "affiliation": "University of North Carolina at Chapel Hill"}
+    {"name": "Corbett, Hank", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0000-0003-3340-616X"},
+    {"name": "Miller, Niall", "affiliation": "University of North Carolina at Chapel Hill"}
   ],
   "keywords": ["astronomy", "survey simulation", "time-domain astronomy", "light curves", "Argus Array"],
   "related_identifiers": [
