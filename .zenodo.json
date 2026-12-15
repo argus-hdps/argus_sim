@@ -4,7 +4,19 @@
   "license": "MIT",
   "creators": [
     {"name": "Corbett, Hank", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0000-0003-3340-616X"},
-    {"name": "Miller, Niall", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0000-0002-3780-0592"}
+    {"name": "Miller, Niall", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0000-0002-3780-0592"},
+    {"name": "Law, Nicholas M.", "affiliation": "University of North Carolina at Chapel Hill"},
+    {"name": "Carney, Jonathan", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0000-0001-8544-584X"},
+    {"name": "Cowart, Thomas", "affiliation": "University of North Carolina at Chapel Hill"},
+    {"name": "Dockery, James A., Jr.", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0009-0007-8298-6000"},
+    {"name": "Dubay, Megan M.", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0009-0006-8461-3796"},
+    {"name": "Fasbender, Katie", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0000-0003-1622-5901"},
+    {"name": "Fitton, Shannon", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0009-0007-4786-362X"},
+    {"name": "Machia, Lawrence", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0009-0008-3299-3648"},
+    {"name": "Marshall, William J.", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0009-0008-2179-8943"},
+    {"name": "Procter, Thomas", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0009-0005-7319-7355"},
+    {"name": "Schlekat, Donovan G.", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0009-0009-2360-4396"},
+    {"name": "Vasquez Soto, Alan", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0000-0002-1906-1167"}
   ],
   "keywords": ["astronomy", "survey simulation", "time-domain astronomy", "light curves", "Argus Array"],
   "related_identifiers": [

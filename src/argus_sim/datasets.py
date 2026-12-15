@@ -4,11 +4,11 @@ Large products live on Zenodo, not in the package; at present that is the visit 
 Each is a directory with a manifest (``path``, ``bytes`` and ``sha256`` of every file).
 A Zenodo record holds the directory as a few tar parts plus loose files, because a record takes at most 100 files.
 
-    asim data list                          # the registered products, and which are installed
-    asim data fetch visit-store-5yr-v1      # download, unpack and verify into the data directory
-    asim data path visit-store-5yr-v1       # where a product is (or would be) installed
-    asim data verify visit-store-5yr-v1     # check an installed product against its manifest
-    asim data pack DIR OUT                  # split a product directory into tar parts for upload (maintainers)
+    asim data list                           # the registered products, and which are installed
+    asim data fetch visit-store-5yr-v1.0.0   # download, unpack and verify into the data directory
+    asim data path visit-store-5yr-v1.0.0    # where a product is (or would be) installed
+    asim data verify visit-store-5yr-v1.0.0  # check an installed product against its manifest
+    asim data pack DIR OUT                   # split a product directory into tar parts for upload (maintainers)
 
 The data directory is ``$ARGUS_SIM_DATA``, else ``$XDG_CACHE_HOME/argus_sim``, else ``~/.cache/argus_sim``.
 """
@@ -53,8 +53,8 @@ DATASETS = {
     d.name: d
     for d in (
         Dataset(
-            "visit-store-5yr-v1",
-            "Visit store v1 of the five-year as-delivered survey run (ArgusSim I)",
+            "visit-store-5yr-v1.0.0",
+            "Visit store v1.0.0 of the five-year as-delivered survey run (ArgusSim I)",
             "10.5281/zenodo.24738336",
             "manifest.json",
             "6.7 GB",

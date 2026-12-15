@@ -1,4 +1,4 @@
-# ArgusSim visit store v1: the five-year as-delivered survey run
+# ArgusSim visit store v1.0.0: the five-year as-delivered survey run
 
 This record holds the visit store of the five-year baseline survey simulation of the Argus Array presented in
 *ArgusSim: A Survey Simulator and Baseline Forecast for the Argus Array* (Corbett et al., in prep.; "ArgusSim I").
@@ -18,12 +18,12 @@ draws simulated photometry for any light-curve model.
 
 With ArgusSim installed (`pip install argus_sim`):
 
-    asim data fetch visit-store-5yr-v1    # download, unpack and verify against manifest.json
-    asim data path visit-store-5yr-v1     # where it was installed ($ARGUS_SIM_DATA, default ~/.cache/argus_sim)
+    asim data fetch visit-store-5yr-v1.0.0  # download, unpack and verify against manifest.json
+    asim data path visit-store-5yr-v1.0.0   # where it was installed ($ARGUS_SIM_DATA, default ~/.cache/argus_sim)
 
-The tool downloads the four `visit-store-5yr-v1_partNN.tar` files of this record, checks them against the record's
+The tool downloads the four `visit-store-5yr-v1.0.0_partNN.tar` files of this record, checks them against the record's
 checksums, unpacks them into one directory and verifies every file against `manifest.json`. To do the same by hand,
-download all files of the record, extract every part into one directory (`tar -xf PART -C visit-store-5yr-v1`) and
+download all files of the record, extract every part into one directory (`tar -xf PART -C visit-store-5yr-v1.0.0`) and
 copy `manifest.json` and this README into it.
 
 ## Using it
@@ -32,7 +32,7 @@ copy `manifest.json` and this README into it.
 import numpy as np
 from argus_sim.lightcurve import SurveyRun, bin_lightcurve
 
-run = SurveyRun("/path/to/visit-store-5yr-v1")
+run = SurveyRun("/path/to/visit-store-5yr-v1.0.0")
 vis = run.visits(150.0, 2.2, band="beta")             # every 60 s slot and camera that covered RA, Dec (deg)
 lim = run.limit_mag(vis)                              # 5-sigma limiting magnitude of each slot
 lc = run.inject(vis, model, rng=np.random.default_rng(1))   # model(mjd, band) -> AB mag
@@ -108,7 +108,7 @@ ArgusSim I describes each of these.
 ## Reproducing the run
 
 `config/argussim.toml` is the run's configuration and `config/run.sh` the commands that made the run and this
-store; the same files are in the ArgusSim repository under `versioned_runs/visit-store-5yr-v1/`. The relative
+store; the same files are in the ArgusSim repository under `versioned_runs/visit-store-5yr-v1.0.0/`. The relative
 illumination and enclosure-seeing tables the configuration names ship with ArgusSim. The PSF tables drawn for the
 run are not distributed, so its exact values cannot be repeated from public inputs; `psf_assignment_path =
 "sample"` runs the same survey with six representative PSF tables shipped with ArgusSim instead.

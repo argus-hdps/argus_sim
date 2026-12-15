@@ -3,6 +3,7 @@ message: "If you use ArgusSim, please cite the ArgusSim I paper and this softwar
 title: "ArgusSim: a survey simulator for the Argus Array"
 type: software
 version: 1.0.0
+date-released: 2026-12-15
 doi: 10.5281/zenodo.24694958
 repository-code: "https://github.com/argus-hdps/argus_sim"
 license: MIT
@@ -21,12 +22,111 @@ authors:
     given-names: Niall
     affiliation: "University of North Carolina at Chapel Hill"
     orcid: "https://orcid.org/0000-0002-3780-0592"
+  - family-names: Law
+    given-names: Nicholas M.
+    affiliation: "University of North Carolina at Chapel Hill"
+  - family-names: Carney
+    given-names: Jonathan
+    affiliation: "University of North Carolina at Chapel Hill"
+    orcid: "https://orcid.org/0000-0001-8544-584X"
+  - family-names: Cowart
+    given-names: Thomas
+    affiliation: "University of North Carolina at Chapel Hill"
+  - family-names: Dockery
+    given-names: James A.
+    name-suffix: Jr.
+    affiliation: "University of North Carolina at Chapel Hill"
+    orcid: "https://orcid.org/0009-0007-8298-6000"
+  - family-names: Dubay
+    given-names: Megan M.
+    affiliation: "University of North Carolina at Chapel Hill"
+    orcid: "https://orcid.org/0009-0006-8461-3796"
+  - family-names: Fasbender
+    given-names: Katie
+    affiliation: "University of North Carolina at Chapel Hill"
+    orcid: "https://orcid.org/0000-0003-1622-5901"
+  - family-names: Fitton
+    given-names: Shannon
+    affiliation: "University of North Carolina at Chapel Hill"
+    orcid: "https://orcid.org/0009-0007-4786-362X"
+  - family-names: Machia
+    given-names: Lawrence
+    affiliation: "University of North Carolina at Chapel Hill"
+    orcid: "https://orcid.org/0009-0008-3299-3648"
+  - family-names: Marshall
+    given-names: William J.
+    affiliation: "University of North Carolina at Chapel Hill"
+    orcid: "https://orcid.org/0009-0008-2179-8943"
+  - family-names: Procter
+    given-names: Thomas
+    affiliation: "University of North Carolina at Chapel Hill"
+    orcid: "https://orcid.org/0009-0005-7319-7355"
+  - family-names: Schlekat
+    given-names: Donovan G.
+    affiliation: "University of North Carolina at Chapel Hill"
+    orcid: "https://orcid.org/0009-0009-2360-4396"
+  - family-names: Vasquez Soto
+    given-names: Alan
+    affiliation: "University of North Carolina at Chapel Hill"
+    orcid: "https://orcid.org/0000-0002-1906-1167"
 references:
   - type: dataset
-    title: "ArgusSim visit store v1: the five-year as-delivered survey run"
+    title: "ArgusSim visit store v1.0.0: the five-year as-delivered survey run"
     doi: 10.5281/zenodo.24738336
     license: CC-BY-4.0
     authors:
       - family-names: Corbett
         given-names: Hank
+        affiliation: "University of North Carolina at Chapel Hill"
         orcid: "https://orcid.org/0000-0003-3340-616X"
+      - family-names: Miller
+        given-names: Niall
+        affiliation: "University of North Carolina at Chapel Hill"
+        orcid: "https://orcid.org/0000-0002-3780-0592"
+      - family-names: Law
+        given-names: Nicholas M.
+        affiliation: "University of North Carolina at Chapel Hill"
+      - family-names: Carney
+        given-names: Jonathan
+        affiliation: "University of North Carolina at Chapel Hill"
+        orcid: "https://orcid.org/0000-0001-8544-584X"
+      - family-names: Cowart
+        given-names: Thomas
+        affiliation: "University of North Carolina at Chapel Hill"
+      - family-names: Dockery
+        given-names: James A.
+        name-suffix: Jr.
+        affiliation: "University of North Carolina at Chapel Hill"
+        orcid: "https://orcid.org/0009-0007-8298-6000"
+      - family-names: Dubay
+        given-names: Megan M.
+        affiliation: "University of North Carolina at Chapel Hill"
+        orcid: "https://orcid.org/0009-0006-8461-3796"
+      - family-names: Fasbender
+        given-names: Katie
+        affiliation: "University of North Carolina at Chapel Hill"
+        orcid: "https://orcid.org/0000-0003-1622-5901"
+      - family-names: Fitton
+        given-names: Shannon
+        affiliation: "University of North Carolina at Chapel Hill"
+        orcid: "https://orcid.org/0009-0007-4786-362X"
+      - family-names: Machia
+        given-names: Lawrence
+        affiliation: "University of North Carolina at Chapel Hill"
+        orcid: "https://orcid.org/0009-0008-3299-3648"
+      - family-names: Marshall
+        given-names: William J.
+        affiliation: "University of North Carolina at Chapel Hill"
+        orcid: "https://orcid.org/0009-0008-2179-8943"
+      - family-names: Procter
+        given-names: Thomas
+        affiliation: "University of North Carolina at Chapel Hill"
+        orcid: "https://orcid.org/0009-0005-7319-7355"
+      - family-names: Schlekat
+        given-names: Donovan G.
+        affiliation: "University of North Carolina at Chapel Hill"
+        orcid: "https://orcid.org/0009-0009-2360-4396"
+      - family-names: Vasquez Soto
+        given-names: Alan
+        affiliation: "University of North Carolina at Chapel Hill"
+        orcid: "https://orcid.org/0000-0002-1906-1167"

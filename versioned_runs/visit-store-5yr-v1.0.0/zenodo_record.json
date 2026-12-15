@@ -1,0 +1,30 @@
+{
+  "title": "ArgusSim visit store v1.0.0: the five-year as-delivered survey run of the Argus Array",
+  "upload_type": "dataset",
+  "version": "1.0.0 (store format 3)",
+  "license": "cc-by-4.0",
+  "access_right": "open",
+  "creators": [
+    {"name": "Corbett, Hank", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0000-0003-3340-616X"},
+    {"name": "Miller, Niall", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0000-0002-3780-0592"},
+    {"name": "Law, Nicholas M.", "affiliation": "University of North Carolina at Chapel Hill"},
+    {"name": "Carney, Jonathan", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0000-0001-8544-584X"},
+    {"name": "Cowart, Thomas", "affiliation": "University of North Carolina at Chapel Hill"},
+    {"name": "Dockery, James A., Jr.", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0009-0007-8298-6000"},
+    {"name": "Dubay, Megan M.", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0009-0006-8461-3796"},
+    {"name": "Fasbender, Katie", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0000-0003-1622-5901"},
+    {"name": "Fitton, Shannon", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0009-0007-4786-362X"},
+    {"name": "Machia, Lawrence", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0009-0008-3299-3648"},
+    {"name": "Marshall, William J.", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0009-0008-2179-8943"},
+    {"name": "Procter, Thomas", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0009-0005-7319-7355"},
+    {"name": "Schlekat, Donovan G.", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0009-0009-2360-4396"},
+    {"name": "Vasquez Soto, Alan", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0000-0002-1906-1167"}
+  ],
+  "description": "The visit store of the five-year (2028-2033) baseline survey simulation of the Argus Array from ArgusSim I: every simulated exposure that covered any sky position, with its time, band, camera, airmass, throughput, field angle, seeing and background noise, plus per-tile depth maps and night summaries. Parquet tables; schema.json documents every file, column (unit, UCD, description), metadata key and the sky tiling. See README.md.",
+  "keywords": ["astronomy", "survey simulation", "Argus Array", "time-domain astronomy", "cadence", "limiting magnitude", "visit store", "Parquet"],
+  "related_identifiers": [
+    {"identifier": "10.5281/zenodo.24694958", "relation": "isCompiledBy", "resource_type": "software", "scheme": "doi"},
+    {"identifier": "https://github.com/argus-hdps/argus_sim", "relation": "isDocumentedBy", "scheme": "url"}
+  ],
+  "notes": "Add 'isSupplementTo' the ArgusSim I DOI or arXiv ID once it exists; add further creators' ORCIDs if any are added."
+}
