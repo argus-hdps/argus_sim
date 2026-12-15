@@ -14,7 +14,7 @@ The package has two parts:
   summaries, and draws simulated photometry for any light-curve model.
 
 Most science users will only need the second part and the published visit store of the ArgusSim I five-year run
-(`visit-store-5yr-v1`, [doi:10.5281/zenodo.24738336](https://doi.org/10.5281/zenodo.24738336); see *Data products*).
+(`visit-store-5yr-v1.0.0`, [doi:10.5281/zenodo.24738336](https://doi.org/10.5281/zenodo.24738336); see *Data products*).
 
 ## Installation
 
@@ -37,14 +37,14 @@ simulations are much faster on an NVIDIA GPU: install the optional CuPy dependen
 
 ## Quick start
 
-Light curves from the five-year ArgusSim I run (fetch it first with `asim data fetch visit-store-5yr-v1`):
+Light curves from the five-year ArgusSim I run (fetch it first with `asim data fetch visit-store-5yr-v1.0.0`):
 
 ```python
 import numpy as np
 from argus_sim.datasets import dataset_path
 from argus_sim.lightcurve import SurveyRun, bin_lightcurve
 
-run = SurveyRun(dataset_path("visit-store-5yr-v1"))
+run = SurveyRun(dataset_path("visit-store-5yr-v1.0.0"))
 vis = run.visits(150.0, 2.2, band="beta") # every 60-s slot and telescope that covered the position RA, Dec in decimal deg
 print(len(vis), "visits")
 
@@ -108,16 +108,16 @@ and verifies it (against the product's sha256 manifest) into `$ARGUS_SIM_DATA`, 
 
 ```
 asim data list                          # registered products and whether they are installed
-asim data fetch visit-store-5yr-v1      # visit store v1 of the five-year run (6.7 GB)
-asim data path visit-store-5yr-v1       # where it is installed
+asim data fetch visit-store-5yr-v1.0.0  # visit store v1.0.0 of the five-year run (6.7 GB)
+asim data path visit-store-5yr-v1.0.0   # where it is installed
 ```
 
 A fetched store opens with `argus_sim.lightcurve.SurveyRun(path)`. For per-telescope PSFs,
 `telescope.psf_assignment_path = "sample"` draws the OTAs' tables from six representative ones shipped with the
 package (`src/argus_sim/data/psf_sample/PROVENANCE.md`).
 
-`versioned_runs/` holds the configuration and commands of each published run: `versioned_runs/visit-store-5yr-v1/`
-made the v1 store, which carries the same files under `config/`. The run's relative illumination and enclosure
+`versioned_runs/` holds the configuration and commands of each published run: `versioned_runs/visit-store-5yr-v1.0.0/`
+made the v1.0.0 store, which carries the same files under `config/`. The run's relative illumination and enclosure
 seeing ship in `argus_sim/data` (`optics/`, `site/`). Its PSFs were drawn from a representative distribution of
 tolerancing Monte Carlo units, not linked to the actual telescopes, and those tables are not distributed.
 

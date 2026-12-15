@@ -71,7 +71,7 @@ authors:
     orcid: "https://orcid.org/0000-0002-1906-1167"
 references:
   - type: dataset
-    title: "ArgusSim visit store v1: the five-year as-delivered survey run"
+    title: "ArgusSim visit store v1.0.0: the five-year as-delivered survey run"
     doi: 10.5281/zenodo.24738336
     license: CC-BY-4.0
     authors:

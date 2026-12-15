@@ -1,7 +1,7 @@
 {
-  "title": "ArgusSim visit store v1: the five-year as-delivered survey run of the Argus Array",
+  "title": "ArgusSim visit store v1.0.0: the five-year as-delivered survey run of the Argus Array",
   "upload_type": "dataset",
-  "version": "v1 (store format 3)",
+  "version": "1.0.0 (store format 3)",
   "license": "cc-by-4.0",
   "access_right": "open",
   "creators": [

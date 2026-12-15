@@ -99,9 +99,9 @@ def test_unpacking_refuses_paths_outside_the_product(tmp_path):
 def test_registry_and_data_dir(monkeypatch, tmp_path):
     """Products install under $ARGUS_SIM_DATA, else $XDG_CACHE_HOME/argus_sim."""
     monkeypatch.setenv("ARGUS_SIM_DATA", str(tmp_path))
-    assert ds.dataset_path("visit-store-5yr-v1") == tmp_path / "visit-store-5yr-v1"
-    assert ds.get_dataset("visit-store-5yr-v1").record == "24738336"
-    assert ds.get_dataset("visit-store-5yr-v1").manifest == "manifest.json"
+    assert ds.dataset_path("visit-store-5yr-v1.0.0") == tmp_path / "visit-store-5yr-v1.0.0"
+    assert ds.get_dataset("visit-store-5yr-v1.0.0").record == "24738336"
+    assert ds.get_dataset("visit-store-5yr-v1.0.0").manifest == "manifest.json"
     with pytest.raises(KeyError, match="known"):
         ds.get_dataset("nope")
     monkeypatch.delenv("ARGUS_SIM_DATA")
