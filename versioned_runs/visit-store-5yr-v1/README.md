@@ -8,8 +8,9 @@ sky, with its time, band, camera, airmass, throughput, field angle, seeing and b
 draws simulated photometry for any light-curve model.
 
 - Code: ArgusSim v1.0.0, [doi:10.5281/zenodo.24694958](https://doi.org/10.5281/zenodo.24694958). The run was made
-  with argus_sim commit `a347e2f`.
-- Store format: version 2, 6.67 GB, 174 files (`manifest.json` lists each with its size and SHA-256).
+  with argus_sim commit `a347e2f` and this store built from it with commit `df3b3af`.
+- Store format: version 3, 6.68 GB, 176 files (`manifest.json` lists each with its size and SHA-256;
+  `schema.json` describes every file and column).
 - Run: `delivered-5yr-2028-mcd-r3`; 1,827 planned nights, of which 1,248 were observed after weather; 43,224
   ratchets (16-minute pointing blocks): 37,925 of 60 s exposures and 5,299 of 1 s exposures.
 
@@ -49,24 +50,33 @@ tutorial notebook `notebooks/tutorial_survey_data.ipynb` in the ArgusSim reposit
 |------|------|----------|
 | `pairs/shard_NNNN.parquet` (166) | 6.59 GB | one row per pair (below), 2.47 billion rows |
 | `depth.parquet` | 70.7 MB | 5-sigma depth per tile, band and period (each half-year and the whole run) |
-| `ratchets.npz` | 8.9 MB | per-ratchet times, rotations and conditions |
-| `tiles.npz` | 0.41 MB | where each tile's rows are in `pairs/` (116,695 tiles) |
-| `nights.parquet` | 0.30 MB | night summaries per band and for the two-band combination |
-| `layout.npz` | 0.11 MB | the 1,200 cameras: axes, fields and bands |
+| `ratchets.parquet` | 10.8 MB | per-ratchet times, rotations and conditions |
+| `tiles.parquet` | 2.0 MB | each tile's centre and where its rows are in `pairs/` (116,695 tiles) |
+| `nights.parquet` | 0.31 MB | night summaries per band and for the two-band combination |
+| `layout.parquet` | 0.05 MB | the 1,200 cameras: axes, fields and bands |
 | `index.json` | 0.09 MB | metadata, zero points, provenance and build checks |
+| `schema.json` | 0.03 MB | every file, column (type, unit, UCD, description) and `index.json` key; conventions; the tile system |
 | `config/argussim.toml`, `config/run.sh` | | the run's configuration and the commands that made it and this store |
 | `manifest.json` | | size and SHA-256 of every file above |
 
 The unit of record is the *pair*: one tile of the sky (1,800 arcsec on a side) and one camera in one ratchet.
 Within a ratchet the mounts track the sky, so all of a camera's exposures of a tile in that ratchet share the
 band, airmass, throughput, field angle, seeing and background noise, evaluated at mid-ratchet. A query expands
-each pair into its 60 s *slots*: one exposure each, or in 1 s ratchets sixty 1 s *frames*. Appendix A of ArgusSim I
-lists every column and metadata key.
+each pair into its 60 s *slots*: one exposure each, or in 1 s ratchets sixty 1 s *frames*.
+
+Every table is Parquet. `schema.json` lists each column's type, unit, IVOA UCD and meaning, and each Parquet file
+carries the same unit and description per column, so `astropy.table.Table.read(path)` returns the columns with
+their units. Reading the store needs no ArgusSim code: `tiles.parquet` locates a tile's rows in `pairs/`, and the
+background noise is decoded from its 16-bit code with the constants in `index.json` (`schema.json` gives the
+formula). Appendix A of ArgusSim I describes the same format.
 
 ## Conventions
 
 - Bands: `beta` (360-526 nm) and `rho` (567-825 nm). Each camera carries one band.
 - Times are MJD (UTC). A night is the integer MJD of the local noon that starts it.
+- Sky tiles follow the HDPS tessellation: declination bands 0.4921875 deg apart, each cut into right-ascension
+  slots of 0.4921875 deg / cos(dec), with `tanseg_id = 1440 x dec_band + ra_slot`; a tile is a 0.5 deg TAN
+  projection about its centre. `schema.json` gives the full definition, enough to map any RA, Dec to its tile.
 - Magnitudes are AB. The zero point of a band (`index.json`) is the photon rate through the aperture from a
   flat-f_nu source of magnitude 0 in the filter-only bandpass. The in-band QE is applied as one band-mean factor,
   and the per-visit throughput holds the optics, the atmosphere at the visit's airmass, the cloud transparency and
@@ -82,9 +92,10 @@ The Argus Array at McDonald Observatory: 1,200 telescopes of 0.28 m aperture (Pl
 Mpix CMOS cameras (Sony IMX461), observing in 16-minute ratchets with 60 s exposures (1 s in bright time), in the band layout
 `A170r_1200_bands_alt5_2026-11-06`.
 
-- Per-camera PSFs from a tolerancing Monte Carlo of the optics in the "as delivered" scenario (no realignment after
-  assembly), one simulated unit per camera, with image motion from chromatic refraction, tracking, jitter, polar
-  misalignment and flexure.
+- PSFs drawn from a representative distribution: a tolerancing Monte Carlo of the optics in the "as delivered"
+  scenario (no realignment after assembly). Each camera is given one simulated unit; these are not linked to the
+  actual telescopes. Image motion from chromatic refraction, tracking, jitter, polar misalignment and flexure is
+  added.
 - Seeing from the HET DIMM record (2004-2026) with per-night and within-night variation, plus enclosure and window
   seeing; clear-night fractions from 19 years of archival McDonald weather records, and gray cloud extinction per
   ratchet; solar activity for the airglow; 2% random
@@ -98,10 +109,11 @@ ArgusSim I describes each of these.
 
 `config/argussim.toml` is the run's configuration and `config/run.sh` the commands that made the run and this
 store; the same files are in the ArgusSim repository under `versioned_runs/visit-store-5yr-v1/`. The relative
-illumination and enclosure-seeing tables the configuration names ship with ArgusSim. The per-camera PSF tables of
-the run are not distributed, so the run cannot be repeated exactly from public inputs. `psf_assignment_path =
+illumination and enclosure-seeing tables the configuration names ship with ArgusSim. The PSF tables drawn for the
+run are not distributed, so its exact values cannot be repeated from public inputs; `psf_assignment_path =
 "sample"` runs the same survey with six representative PSF tables shipped with ArgusSim instead.
 
-## Citing
+## License and citing
 
-Please cite ArgusSim I (Corbett et al., in prep.) and this record (doi:10.5281/zenodo.24738336).
+The data are released under the Creative Commons Attribution 4.0 International license (CC BY 4.0); ArgusSim is
+MIT-licensed. Please cite ArgusSim I (Corbett et al., in prep.) and this record (doi:10.5281/zenodo.24738336).

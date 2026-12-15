@@ -105,6 +105,10 @@ class Storage:
         with np.load(io.BytesIO(self.read_bytes(rel))) as z:
             return {k: z[k] for k in z.files}
 
+    def load_table(self, rel: str) -> pa.Table:
+        """Return a whole (small) Parquet file as an Arrow table, in one read."""
+        return pq.read_table(pa.BufferReader(self.read_bytes(rel)))
+
     def parquet(self, rel: str) -> pq.ParquetFile:
         """Open a Parquet file; reading its footer costs one or two reads."""
         f = _CountingFile(self.fs.open_input_file(self._path(rel)), self.stats, self._lock)

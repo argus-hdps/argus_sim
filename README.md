@@ -13,7 +13,8 @@ The package has two parts:
   local directory or an S3 bucket. It returns every visit of a sky position, per-tile depth maps and nightly
   summaries, and draws simulated photometry for any light-curve model.
 
-*Most science users will only need the second part and accompanying visit store (currently version v5.4).
+Most science users will only need the second part and the published visit store of the ArgusSim I five-year run
+(`visit-store-5yr-v1`, [doi:10.5281/zenodo.24738336](https://doi.org/10.5281/zenodo.24738336); see *Data products*).
 
 ## Installation
 
@@ -36,13 +37,14 @@ simulations are much faster on an NVIDIA GPU: install the optional CuPy dependen
 
 ## Quick start
 
-Light curves from the v5.4 5-year run:
+Light curves from the five-year ArgusSim I run (fetch it first with `asim data fetch visit-store-5yr-v1`):
 
 ```python
 import numpy as np
+from argus_sim.datasets import dataset_path
 from argus_sim.lightcurve import SurveyRun, bin_lightcurve
 
-run = SurveyRun("s3://some-public-bucket/argus/sim/argsim_5yr_beta_rho_uniform_v5.4/")
+run = SurveyRun(dataset_path("visit-store-5yr-v1"))
 vis = run.visits(150.0, 2.2, band="beta") # every 60-s slot and telescope that covered the position RA, Dec in decimal deg
 print(len(vis), "visits")
 
@@ -59,7 +61,7 @@ nightly = bin_lightcurve(lc, by="night")
 
 A model can be any function of `mjd` and `band` that returns expected AB magnitudes. `run.depth_map(band, period)` gives the depth
 of every sky tile for the whole survey or each half-year, and `run.night_log(ra, dec)` says why a night has no data at
-a position (weather, Moon, or outside the footprint). To pass S3 credentials or an endpoint, use
+a position (weather, Moon, or outside the footprint). A store can also be read from S3: to pass credentials or an endpoint, use
 `SurveyRun(uri, storage_options={...})` with the keyword arguments of `pyarrow.fs.S3FileSystem`.
 
 
@@ -71,7 +73,7 @@ The notebooks in `notebooks/` are written as tutorials:
   position, and injecting variable-star, supernova and kilonova models (sncosmo, and redback, which is installed
   separately).
 - `tutorial_depth_calculation.ipynb`: the 5-sigma depth of one exposure from throughput, sky, PSF and noise, checked
-  against the v5.4 run.
+  against the five-year run.
 
 ## Command line
 
@@ -102,7 +104,12 @@ package (`src/argus_sim/data/psf_sample/PROVENANCE.md`).
 
 `versioned_runs/` holds the configuration and commands of each published run: `versioned_runs/visit-store-5yr-v1/`
 made the v1 store, which carries the same files under `config/`. The run's relative illumination and enclosure
-seeing ship in `argus_sim/data` (`optics/`, `site/`); its per-OTA PSF tables are not distributed.
+seeing ship in `argus_sim/data` (`optics/`, `site/`). Its PSFs were drawn from a representative distribution of
+tolerancing Monte Carlo units, not linked to the actual telescopes, and those tables are not distributed.
+
+The store is Parquet throughout; `schema.json` in each store lists every file and column with its type, unit, IVOA
+UCD and meaning, the `index.json` keys, the conventions and the sky-tile definition, so it can be read without
+ArgusSim. The data are CC BY 4.0. `CITATION.cff` says how to cite the code and the data.
 
 ## License
 

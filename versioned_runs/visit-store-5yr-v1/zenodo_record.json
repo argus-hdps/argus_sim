@@ -1,0 +1,17 @@
+{
+  "title": "ArgusSim visit store v1: the five-year as-delivered survey run of the Argus Array",
+  "upload_type": "dataset",
+  "version": "v1 (store format 3)",
+  "license": "cc-by-4.0",
+  "access_right": "open",
+  "creators": [
+    {"name": "Corbett, Hank", "affiliation": "University of North Carolina at Chapel Hill", "orcid": "0000-0003-3340-616X"}
+  ],
+  "description": "The visit store of the five-year (2028-2033) baseline survey simulation of the Argus Array from ArgusSim I: every simulated exposure that covered any sky position, with its time, band, camera, airmass, throughput, field angle, seeing and background noise, plus per-tile depth maps and night summaries. Parquet tables; schema.json documents every file, column (unit, UCD, description), metadata key and the sky tiling. See README.md.",
+  "keywords": ["astronomy", "survey simulation", "Argus Array", "time-domain astronomy", "cadence", "limiting magnitude", "visit store", "Parquet"],
+  "related_identifiers": [
+    {"identifier": "10.5281/zenodo.24694958", "relation": "isCompiledBy", "resource_type": "software", "scheme": "doi"},
+    {"identifier": "https://github.com/argus-hdps/argus_sim", "relation": "isDocumentedBy", "scheme": "url"}
+  ],
+  "notes": "Add 'isSupplementTo' the ArgusSim I DOI or arXiv ID once it exists; add further creators' ORCIDs if any are added."
+}
