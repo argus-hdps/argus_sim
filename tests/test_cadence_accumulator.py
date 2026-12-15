@@ -3,13 +3,14 @@ import os
 import tempfile
 from unittest.mock import MagicMock
 
-import healsparse as hsp
 import numpy as np
 import pytest
-from hypothesis import given, settings, assume
-from hypothesis import strategies as st
 
-from argus_sim.cadence_accumulator import (
+hsp = pytest.importorskip("healsparse")  # the MOC engine's depth maps (the "moc" extra)
+from hypothesis import given, settings, assume  # noqa: E402  (after the importorskip)
+from hypothesis import strategies as st  # noqa: E402  (after the importorskip)
+
+from argus_sim.cadence_accumulator import (  # noqa: E402  (after the importorskip)
     _extract_signal_rate,
     DEPTH_DTYPE,
     CadenceAccumulator,

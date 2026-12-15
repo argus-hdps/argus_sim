@@ -532,7 +532,7 @@ def minipix_limmag(
     Unscaled (version 1) sums use the count-weighted mean exposure time (biased where a minipix mixes cadences;
     see :func:`run_ivar_convention`).
     """
-    from .cadence_accumulator import _qe_as_float
+    from .utils import _qe_as_float
 
     n1 = fast_units.astype(np.float64) * fast_unit if fast_units is not None else np.zeros(np.shape(nobs))
     n60 = np.asarray(nobs, np.float64)
