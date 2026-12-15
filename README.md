@@ -9,11 +9,11 @@ The package has two parts:
 - Survey simulation (`argus_sim.Survey`, `argus_sim.survey_driver`) runs the Array over a span of nights with
   weather and the Moon, and records every (sky tile, telescope) pair each exposure covered, with its background noise,
   time span, seeing and transparency.
-- The visit store (`argus_sim.lightcurve`) is a compact, query-ordered copy of a survey run that can be read from a
-  local directory or an S3 bucket. It returns every visit of a sky position, per-tile depth maps and nightly
-  summaries, and draws simulated photometry for any light-curve model.
+- The visit store wrapper (`argus_sim.lightcurve`) is a compact, query-ordered copy of a survey run that can be read from a
+  local directory or an S3 bucket and used for survey forecast analysis and light curve simulation. It returns every visit of a sky position, per-tile depth maps and nightly
+  summaries, and can draw simulated photometry for any light-curve model.
 
-Most science users will only need the second part and the published visit store of the ArgusSim I five-year run
+Most science users will only need the second part and the most recent published visit store of a ArgusSim five-year run
 (`visit-store-5yr-v1.0.0`, [doi:10.5281/zenodo.24738336](https://doi.org/10.5281/zenodo.24738336); see *Data products*).
 
 ## Installation
@@ -118,10 +118,9 @@ package (`src/argus_sim/data/psf_sample/PROVENANCE.md`).
 
 `versioned_runs/` holds the configuration and commands of each published run: `versioned_runs/visit-store-5yr-v1.0.0/`
 made the v1.0.0 store, which carries the same files under `config/`. The run's relative illumination and enclosure
-seeing ship in `argus_sim/data` (`optics/`, `site/`). Its PSFs were drawn from a representative distribution of
-tolerancing Monte Carlo units, not linked to the actual telescopes, and those tables are not distributed.
+seeing ship in `argus_sim/data` (`optics/`, `site/`). The PSFs for the versioned runs are drawn from a representative distribution of tolerancing Monte Carlo units, rather than specific physical telescopes.
 
-The store is Parquet throughout; `schema.json` in each store lists every file and column with its type, unit, IVOA
+The store is built with Parquet throughout; `schema.json` in each store lists every file and column with its type, unit, IVOA
 UCD and meaning, the `index.json` keys, the conventions and the sky-tile definition, so it can be read without
 ArgusSim. The data are CC BY 4.0. `CITATION.cff` says how to cite the code and the data.
 
