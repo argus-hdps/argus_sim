@@ -6,6 +6,10 @@ import numpy as np
 
 BANDPASS_NAMES = {"beta": "argus::beta", "rho": "argus::rho"}
 
+# sncosmo's bandflux slows down sharply past about a thousand epochs per call (a SALT2 model takes 0.4 s for 67,000
+# epochs in chunks of 1000 and 44 s in one call), so the wrapper evaluates in chunks; the fluxes are identical.
+BANDFLUX_CHUNK = 1000
+
 
 def register_bandpasses(force: bool = False) -> dict:
     """Register the Argus filters with sncosmo as ``argus::beta`` and ``argus::rho``; return band -> name.
@@ -60,7 +64,13 @@ def from_sncosmo(model):
                 raise KeyError(f"No Argus bandpass for band {b!r}; the bands are {sorted(names)}.")
             m = inside & (band == b)
             if m.any():
-                flux = model.bandflux(names[b], mjd[m], zp=0.0, zpsys="ab")  # zp 0 AB: mag = -2.5 log10(flux)
+                t = mjd[m]
+                flux = np.concatenate(  # zp 0 AB: mag = -2.5 log10(flux)
+                    [
+                        np.atleast_1d(model.bandflux(names[b], t[k : k + BANDFLUX_CHUNK], zp=0.0, zpsys="ab"))
+                        for k in range(0, t.size, BANDFLUX_CHUNK)
+                    ]
+                )
                 with np.errstate(divide="ignore", invalid="ignore"):
                     out[m] = np.where(flux > 0, -2.5 * np.log10(flux), np.inf)
         return out

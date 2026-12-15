@@ -20,7 +20,7 @@ authors:
   - family-names: Miller
     given-names: Niall
     affiliation: "University of North Carolina at Chapel Hill"
-    # orcid: "https://orcid.org/TODO"
+    orcid: "https://orcid.org/0000-0002-3780-0592"
 references:
   - type: dataset
     title: "ArgusSim visit store v1: the five-year as-delivered survey run"
