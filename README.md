@@ -64,6 +64,20 @@ of every sky tile for the whole survey or each half-year, and `run.night_log(ra,
 a position (weather, Moon, or outside the footprint). A store can also be read from S3: to pass credentials or an endpoint, use
 `SurveyRun(uri, storage_options={...})` with the keyword arguments of `pyarrow.fs.S3FileSystem`.
 
+`argus_sim.lightcurve.models` wraps models from other packages as `inject` models:
+
+```python
+from argus_sim.lightcurve.models import from_mulens, from_sncosmo
+
+lc = run.inject(vis, from_sncosmo(sncosmo.Model("salt2")), rng=rng)      # sncosmo (and redback) through the Argus bandpasses
+event = MulensModel.Model({"t_0": 2462700.0, "u_0": 0.05, "t_E": 25.0, "pi_E_N": 0.1, "pi_E_E": -0.05})
+lc = run.inject(vis, from_mulens(event, baseline={"beta": 17.8, "rho": 17.1}, source_fraction=0.8), rng=rng)
+```
+
+`from_mulens` turns MulensModel's magnification into magnitudes from the unlensed baseline and the source's share of
+it in each band, reads epochs as full HJD (taking the position from the visits), and averages the flux over each
+exposure. It needs `pip install ".[mulens]"`.
+
 
 ## Tutorials
 
