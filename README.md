@@ -9,11 +9,12 @@ The package has two parts:
 - Survey simulation (`argus_sim.Survey`, `argus_sim.survey_driver`) runs the Array over a span of nights with
   weather and the Moon, and records every (sky tile, telescope) pair each exposure covered, with its background noise,
   time span, seeing and transparency.
-- The visit store wrapper (`argus_sim.lightcurve`) is a compact, query-ordered copy of a survey run that can be read from a
-  local directory or an S3 bucket and used for survey forecast analysis and light curve simulation. It returns every visit of a sky position, per-tile depth maps and nightly
-  summaries, and can draw simulated photometry for any light-curve model.
+- The visit store is a compact, query-ordered copy of a survey run that can be read from a local directory or an S3
+  bucket and used for survey forecast analysis and light curve simulation. `argus_sim.lightcurve` builds and reads it:
+  it returns every visit of a sky position, per-tile depth maps and nightly summaries, and can draw simulated
+  photometry for any light-curve model.
 
-Most science users will only need the second part and the most recent published visit store of a ArgusSim five-year run
+Most science users will only need the second part and the most recent published visit store of an ArgusSim five-year run
 (`visit-store-5yr-v1.0.0`, [doi:10.5281/zenodo.24738336](https://doi.org/10.5281/zenodo.24738336); see *Data products*).
 
 ## Installation
