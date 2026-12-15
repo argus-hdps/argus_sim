@@ -3,6 +3,7 @@ message: "If you use ArgusSim, please cite the ArgusSim I paper and this softwar
 title: "ArgusSim: a survey simulator for the Argus Array"
 type: software
 version: 1.0.0
+date-released: 2026-12-15
 doi: 10.5281/zenodo.24694958
 repository-code: "https://github.com/argus-hdps/argus_sim"
 license: MIT
