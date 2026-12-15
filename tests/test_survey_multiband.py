@@ -61,7 +61,7 @@ class TestCradlePixelBandRows:
         """Cells of the footprint MOC outside every filter map are partially
         covered edge cells: a few percent of the table, and nearly all within
         two cells of a covered cell -- a rind, not holes in the footprint."""
-        import healpy as hp
+        from astropy_healpix import neighbours
 
         cradle = default_cradle
         tab = cradle.hpx_pointings
@@ -77,15 +77,12 @@ class TestCradlePixelBandRows:
         def touches(cells):
             return np.array([any(n in covered_set for n in row if n >= 0) for row in cells])
 
-        ring1 = hp.get_all_neighbours(nside, pix[uncovered], nest=True).T
+        ring1 = neighbours(pix[uncovered], nside, order="nested").T
         near = touches(ring1)
         assert near.mean() > 0.9
         far_rows = ring1[~near]
         within_two = np.array(
-            [
-                any(touches(hp.get_all_neighbours(nside, n, nest=True)[None, :])[0] for n in row if n >= 0)
-                for row in far_rows
-            ]
+            [any(touches(neighbours(n, nside, order="nested")[None, :])[0] for n in row if n >= 0) for row in far_rows]
         )
         assert (near.sum() + within_two.sum()) / uncovered.sum() > 0.99
 

@@ -64,6 +64,7 @@ class TestAccumulateOnsky:
 
     def test_above_sum_matches_cadence_accumulator(self, tmp_path):
         """The rows path and CadenceAccumulator.ingest agree on inv_bkg_noise_sq_sum."""
+        pytest.importorskip("healsparse")
         from argus_sim.cadence_accumulator import CadenceAccumulator, build_window_registry
 
         hpx = np.array([100, 100, 200, 300])
@@ -108,6 +109,7 @@ class TestFullSystem:
         np.testing.assert_allclose(system_transmission(alt, bp), signal_throughput(bp, pickering_airmass(alt)))
 
     def test_accumulator_weights_by_signal_throughput(self, tmp_path):
+        pytest.importorskip("healsparse")
         from argus_sim.cadence_accumulator import CadenceAccumulator, build_window_registry
 
         ratchet_nums = np.array([0])

@@ -36,6 +36,7 @@ def test_cradle_uses_layout_fov_and_exposes_subarrays(default_cradle):
 
 
 def test_explicit_extents_win():
+    pytest.importorskip("healsparse")
     from argus_sim.grid import CradlePointing
 
     cp = CradlePointing(long_axis_extent=3.3 * u.deg, short_axis_extent=2.5 * u.deg)
@@ -52,6 +53,7 @@ def test_table_applies_only_to_equal_two_band_cycles():
 
 
 def _cradle(layout, options):
+    pytest.importorskip("healsparse")
     from argus_sim.grid import CradlePointing
 
     old = (c.packing_strategy.layout_file, list(c.filter_strategy.options))

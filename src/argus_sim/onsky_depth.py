@@ -116,7 +116,7 @@ def limmag_from_inv_sum(
     """
     import astropy.units as u
 
-    from .cadence_accumulator import _qe_as_float
+    from .utils import _qe_as_float
 
     signal_electrons = snr / np.sqrt(np.asarray(inv_sum, dtype=np.float64))
     exptime_per_obs = np.asarray(exptime_s, dtype=np.float64) / np.asarray(n_obs, dtype=np.float64)

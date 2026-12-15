@@ -1,10 +1,11 @@
 import astropy.units as u
-import healsparse as hsp
 import numpy as np
 import pytest
 
-from argus_sim import c
-from argus_sim.ring_layout import assign_filters, load_ring_layout, ring_pointing
+hsp = pytest.importorskip("healsparse")  # the "moc" extra
+
+from argus_sim import c  # noqa: E402  (after the importorskip)
+from argus_sim.ring_layout import assign_filters, load_ring_layout, ring_pointing  # noqa: E402  (after the importorskip)
 
 
 @pytest.fixture(scope="module")

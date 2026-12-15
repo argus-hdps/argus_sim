@@ -17,8 +17,6 @@ dependencies = [
     "astropy>=6.0.1",
     "numpy-quaternion>=2023.0.4",
     "astropy-healpix>=1.0.3",
-    "healpy>=1.17.3",
-    "healsparse>=1.6",
     "sncosmo>=2.12.1",
     "pyarrow>=15.0",
 ]
@@ -44,6 +42,7 @@ dev = [
     "ipykernel>=6.29.5",
     "ipympl>=0.9.4",
     "hypothesis>=6.0",
+    "healsparse>=1.6",
     "pytest>=7.0",
     "jupyter>=1.1.1",
     "moto[server]>=5.0",
@@ -53,6 +52,9 @@ dev = [
 asim = "argus_sim.cli:main"
 
 [project.optional-dependencies]
+moc = [
+    "healsparse>=1.6",
+]
 gpu = [
     "cupy-cuda13x>=14.2 ; python_full_version >= '3.10'",
 ]
