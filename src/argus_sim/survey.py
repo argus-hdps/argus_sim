@@ -14,7 +14,6 @@ import numpy.typing as npt
 import pandas as pd
 
 from . import ABPhot, CradlePointing, GaussianPSF, NoiseBudget, SystemThroughput, DeliveredPSF, c, get_logger
-from .cadence_accumulator import CadenceAccumulator, build_window_registry
 from .observatory import (
     Observatory,
     observable_weather,
@@ -1192,11 +1191,6 @@ class Survey:
                 f"zodiacal={bp['sky'].e_per_s10_zodiacal:.4e}"
             )
 
-        ratchet_nums = np.arange(len(ratchet_start_list))
-        mjds = np.array([t.mjd for t in ratchet_start_list])
-        registry = build_window_registry(ratchet_nums, mjds, nights, cfg.output.cadence_levels)
-        mjd_map = {int(r): float(m) for r, m in zip(ratchet_nums, mjds)}
-
         band_zeropoints = {}
         for band, bp in band_params.items():
             zp_photons = self.ab.photons_from_mag(band, 0.0)
@@ -1204,16 +1198,6 @@ class Survey:
                 "zp_photons_per_sec": float(zp_photons.value),
                 "band_qe": float(bp["band_qe"].value if hasattr(bp["band_qe"], "value") else bp["band_qe"]),
             }
-
-        accumulator = CadenceAccumulator(
-            window_registry=registry,
-            cadence_levels=cfg.output.cadence_levels,
-            nside_sparse=self.hpx.nside,
-            output_dir=cfg.output.output_dir,
-            mjds=mjd_map,
-            band_zeropoints=band_zeropoints,
-            ratchet_len_min=cfg.survey.ratchet_len,
-        )
 
         ratchet_seeds = rng.integers(0, 2**63, size=len(ratchet_start_list))
         if cfg.survey.solar_activity_prior == "epoch":
@@ -1273,6 +1257,26 @@ class Survey:
             raise ValueError("shards need survey.coverage = 'exact'")
         if cfg.survey.coverage != "moc":
             raise ValueError(f"survey.coverage must be 'exact' or 'moc', not {cfg.survey.coverage!r}")
+        # The MOC engine writes HealSparse depth maps; healsparse is an optional dependency (the "moc" extra).
+        try:
+            from .cadence_accumulator import CadenceAccumulator, build_window_registry
+        except ImportError as err:
+            raise ImportError(
+                "survey.coverage = 'moc' needs healsparse: pip install 'argus_sim[moc]'"
+            ) from err
+        ratchet_nums = np.arange(len(ratchet_start_list))
+        mjds = np.array([t.mjd for t in ratchet_start_list])
+        registry = build_window_registry(ratchet_nums, mjds, nights, cfg.output.cadence_levels)
+        mjd_map = {int(r): float(m) for r, m in zip(ratchet_nums, mjds)}
+        accumulator = CadenceAccumulator(
+            window_registry=registry,
+            cadence_levels=cfg.output.cadence_levels,
+            nside_sparse=self.hpx.nside,
+            output_dir=cfg.output.output_dir,
+            mjds=mjd_map,
+            band_zeropoints=band_zeropoints,
+            ratchet_len_min=cfg.survey.ratchet_len,
+        )
         if cfg.telescope.relative_illumination_path:
             raise ValueError("relative_illumination_path needs the exact engine (survey.coverage = 'exact').")
         if cfg.telescope.psf_assignment_path:

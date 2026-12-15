@@ -23,6 +23,7 @@ import numpy as np
 import numpy.typing as npt
 
 from .provenance import capture_start_state, write_provenance
+from .utils import _qe_as_float  # noqa: F401  (re-exported; callers outside the MOC engine import it from utils)
 
 if TYPE_CHECKING:
     from .ab_system import ABPhot
@@ -150,21 +151,6 @@ def _log():
     from . import get_logger
 
     return get_logger(__name__)
-
-
-def _qe_as_float(band_qe: float | u.Quantity) -> float:
-    """Band QE as a plain electrons-per-photon float.
-
-    Callers that average ``SystemThroughput.qe_freq`` get a Quantity in
-    electron / photon; left in place it turns the photon rate into a
-    non-dimensionless Quantity and ``mag_from_photons`` cannot take its log.
-    """
-    if isinstance(band_qe, u.Quantity):
-        try:
-            return float(band_qe.to_value(u.electron / u.photon))
-        except u.UnitConversionError:
-            return float(band_qe.to_value(u.dimensionless_unscaled))
-    return float(band_qe)
 
 
 def limmag_from_map(

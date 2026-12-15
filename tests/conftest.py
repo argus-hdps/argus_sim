@@ -63,6 +63,7 @@ HPX_TABLE_TIME = "2024-06-15T03:00:00"
 @pytest.fixture(scope="session")
 def default_cradle():
     """CradlePointing() with the package defaults, shared read-only across the session."""
+    pytest.importorskip("healsparse")  # the ring cradle builds HealSparse filter maps (the "moc" extra)
     from argus_sim import CradlePointing
 
     return CradlePointing()
