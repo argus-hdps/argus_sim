@@ -239,7 +239,7 @@ def test_a_store_without_atmosphere_columns_opens_and_ignores_sed(store, tmp_pat
     shutil.copytree(store, old)
     path = os.path.join(old, "ratchets.parquet")
     t = pq.read_table(path)
-    pq.write_table(t.drop_columns([k for k in (*am.ATM_KEYS, "atm_dmag") if k in t.column_names]), path)
+    pq.write_table(t.drop_columns([k for k in t.column_names if k in am.ATM_KEYS or k.startswith("atm_dmag")]), path)
     idx = json.load(open(os.path.join(old, "index.json")))
     idx["throughput_table"].pop("atm_airmass", None)
     with open(os.path.join(old, "index.json"), "w") as f:
@@ -260,7 +260,7 @@ def test_a_store_with_atmosphere_columns_carries_them_into_visits(store):
     from argus_sim.lightcurve import SurveyRun
 
     with SurveyRun(store) as run:
-        if "atm_dmag" not in pq.read_schema(os.path.join(store, "ratchets.parquet")).names:
+        if not any(n.startswith("atm_dmag_") for n in pq.read_schema(os.path.join(store, "ratchets.parquet")).names):
             pytest.skip("ARGUS_LC_RUN was made without observatory.atm_variation")
         vis = _a_visit_table(run, store)
         assert all(k in vis.colnames for k in am.ATM_KEYS)

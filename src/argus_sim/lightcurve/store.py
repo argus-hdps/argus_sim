@@ -64,8 +64,9 @@ RATCHET_KEYS = (
     "solar_activity",
 )
 # Optional per-ratchet atmospheric state of a run made with observatory.atm_variation (atmosphere_model.ATM_KEYS),
-# with ATM_DMAG the per-ratchet (band, airmass) extinction table its throughput carries.  Stores of runs without them
-# have neither, and read as before.
+# with ATM_DMAG the per-ratchet (band, airmass) extinction table its throughput carries (in ratchets.parquet one
+# atm_dmag_<band> column per band, as astropy reads no nested lists).  Stores of runs without them have neither, and
+# read as before.
 ATM_KEYS = ("atm_pressure_hpa", "atm_ozone_du", "atm_tau_a500", "atm_alpha", "atm_pwv_mm")
 ATM_DMAG = "atm_dmag"
 SORTED_SCHEMA = pa.schema(
@@ -834,7 +835,7 @@ def build_index(
         if os.path.isfile(os.path.join(index_dir, stale)):
             os.remove(os.path.join(index_dir, stale))
     write_tiles(os.path.join(index_dir, "tiles.parquet"), tiles)
-    write_ratchets(os.path.join(index_dir, "ratchets.parquet"), rat, len(geom.tel_id))
+    write_ratchets(os.path.join(index_dir, "ratchets.parquet"), rat, len(geom.tel_id), bands=bands)
     write_layout(os.path.join(index_dir, "layout.parquet"), geom, band_of_tel, bands)
     depth_groups = _write_depth(os.path.join(index_dir, "depth.parquet"), summaries, bands, labels)
     nights_columns = _write_nights(run_dir, os.path.join(index_dir, "nights.parquet"))
@@ -843,7 +844,7 @@ def build_index(
         FORMAT_VERSION,
         n_ota=len(geom.tel_id),
         nights_columns=nights_columns,
-        atm_shape=None if atm_grid is None else (len(bands), len(atm_grid)),
+        atm=None if atm_grid is None else (list(bands), len(atm_grid)),
     )
 
     span = _read_json(os.path.join(run_dir, "span_summary.json"))
@@ -1029,38 +1030,24 @@ def _write_nights(run_dir: str, path: str) -> list[str]:
     return list(table.column_names)
 
 
-def _fixed_list_array(v, t: pa.DataType) -> pa.Array:
-    """Return a (possibly nested) fixed-size-list array of type ``t`` from the array ``v`` (n, *list sizes)."""
-    sizes, leaf = [], t
-    while pa.types.is_fixed_size_list(leaf):
-        sizes.append(leaf.list_size)
-        leaf = leaf.value_type
-    arr = pa.array(np.asarray(v, leaf.to_pandas_dtype()).reshape(-1), leaf)
-    types = [t]
-    while pa.types.is_fixed_size_list(types[-1].value_type):
-        types.append(types[-1].value_type)
-    for tt in reversed(types):
-        arr = pa.FixedSizeListArray.from_arrays(arr, tt.list_size)
-    return arr
-
-
 def _write_table(
     path: str,
     kind: str,
     data: dict,
     n_ota: int | None = None,
     lens: dict | None = None,
-    atm_shape: tuple[int, int] | None = None,
+    atm: tuple[list[str], int] | None = None,
 ) -> None:
     """Write one store table of kind ``kind`` (``schema.FILES``) from ``data`` (column name -> array), atomically."""
-    s = sc.schema(kind, n_ota=n_ota, atm_shape=atm_shape)
+    s = sc.schema(kind, n_ota=n_ota, atm=atm)
     if lens:
         s = sc.with_file_metadata(s, kind, lens)
     arrays = []
     for f in s:
         v = data[f.name]
         if pa.types.is_fixed_size_list(f.type):
-            arrays.append(_fixed_list_array(v, f.type))
+            flat = pa.array(np.asarray(v, f.type.value_type.to_pandas_dtype()).reshape(-1), f.type.value_type)
+            arrays.append(pa.FixedSizeListArray.from_arrays(flat, f.type.list_size))
         else:
             arrays.append(pa.array(v, f.type))
     tmp = path + ".tmp"
@@ -1074,11 +1061,13 @@ def write_tiles(path: str, tiles: dict) -> None:
     _write_table(path, "tiles", dict(tiles, ra_center=np.asarray(ra), dec_center=np.asarray(dec)))
 
 
-def write_ratchets(path: str, rat: dict, n_ota: int) -> None:
+def write_ratchets(path: str, rat: dict, n_ota: int, bands: list[str] | None = None) -> None:
     """Write ratchets.parquet from the per-ratchet arrays.
 
     The rotations are (n, 3, 3), moon_altaz (n, 3), and ota_recorded either np.packbits of one flag per layout row
-    (n, ceil(n_ota / 8)) or the flags themselves (n, n_ota).
+    (n, ceil(n_ota / 8)) or the flags themselves (n, n_ota). A run with observatory.atm_variation adds
+    :data:`ATM_KEYS` and ATM_DMAG (n, n_bands, n_airmass), written as one atm_dmag_<band> column per name in
+    ``bands`` (the store's band order).
     """
     data = {k: rat[k] for k in (*RATCHET_KEYS, "period")}
     for name in ("rotation", "rotation_mid"):
@@ -1089,19 +1078,22 @@ def write_ratchets(path: str, rat: dict, n_ota: int) -> None:
     moon = np.asarray(rat["moon_altaz"], np.float64)
     for k, a in enumerate(("north", "east", "up")):
         data[f"moon_{a}"] = moon[:, k]
-    atm_shape = None
+    atm = None
     if ATM_DMAG in rat:  # a run with observatory.atm_variation
         dmag = np.asarray(rat[ATM_DMAG], np.float64)
         if dmag.ndim != 3 or len(dmag) != len(data["ratchet"]):
             raise ValueError(f"atm_dmag has shape {dmag.shape}; expected (n_ratchets, n_bands, n_airmass).")
-        atm_shape = (int(dmag.shape[1]), int(dmag.shape[2]))
-        data.update({k: rat[k] for k in ATM_KEYS}, **{ATM_DMAG: dmag})
+        if bands is None or len(bands) != dmag.shape[1]:
+            raise ValueError(f"atm_dmag has {dmag.shape[1]} bands; write_ratchets was given bands {bands}.")
+        atm = (list(bands), int(dmag.shape[2]))
+        data.update({k: rat[k] for k in ATM_KEYS})
+        data.update({sc.ATM_DMAG_PREFIX + b: dmag[:, k] for k, b in enumerate(bands)})
     rec = np.asarray(rat["ota_recorded"])
     if rec.dtype != bool:
         rec = np.unpackbits(rec, axis=1, count=n_ota).astype(bool)
     if rec.shape[1] != n_ota:
         raise ValueError(f"ota_recorded has {rec.shape[1]} flags per ratchet; the layout has {n_ota} OTAs.")
-    _write_table(path, "ratchets", dict(data, ota_recorded=rec), n_ota=n_ota, atm_shape=atm_shape)
+    _write_table(path, "ratchets", dict(data, ota_recorded=rec), n_ota=n_ota, atm=atm)
 
 
 def write_layout(path: str, geom: g.Geometry, band_of_tel: np.ndarray, bands: list[str]) -> None:
@@ -1143,13 +1135,15 @@ def read_ratchets(table) -> dict:
     out = {}
     names = table.column_names
     for n in names:
-        if n in ("ota_recorded", ATM_DMAG) or n.startswith(("rotation_", "moon_")):
+        if n == "ota_recorded" or n.startswith(("rotation_", "moon_", sc.ATM_DMAG_PREFIX)):
             continue
         out[n] = table.column(n).to_numpy()
-    if ATM_DMAG in names:  # (n, n_bands, n_airmass)
-        col = table.column(ATM_DMAG).combine_chunks()
-        nb, na = col.type.list_size, col.type.value_type.list_size
-        out[ATM_DMAG] = col.flatten().flatten().to_numpy().astype(np.float64).reshape(-1, nb, na)
+    dmag = [n for n in names if n.startswith(sc.ATM_DMAG_PREFIX)]  # in the store's band order
+    if dmag:  # ATM_DMAG (n, n_bands, n_airmass)
+        cols = [table.column(n).combine_chunks() for n in dmag]
+        out[ATM_DMAG] = np.stack(
+            [c.flatten().to_numpy().astype(np.float64).reshape(-1, c.type.list_size) for c in cols], axis=1
+        )
     for name in ("rotation", "rotation_mid"):
         out[name] = np.stack(
             [np.stack([table.column(f"{name}_{i}{j}").to_numpy() for j in range(3)], -1) for i in range(3)], -2
