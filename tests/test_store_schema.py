@@ -128,7 +128,8 @@ def test_schema_json_covers_every_file_and_column(tmp_path):
         if kind == "nights":
             assert names == ["night", "band", "extra"]
         elif kind == "ratchets":
-            assert names == [c.name for c in sc.FILES[kind]] + ["ota_recorded"]
+            optional = [c.name for c in sc.ATM_RATCHETS] + ["atm_dmag"]
+            assert names == [c.name for c in sc.FILES[kind]] + optional + ["ota_recorded"]
             assert doc["files"][rel]["columns"][-1]["type"] == "fixed_size_list<bool>[1200]"
         else:
             assert names == [c.name for c in sc.FILES[kind]]

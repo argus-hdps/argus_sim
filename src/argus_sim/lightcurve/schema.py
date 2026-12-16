@@ -485,7 +485,11 @@ def column(kind: str, name: str) -> Column | None:
 def _numpy_like(t: pa.DataType):
     """Return an empty numpy array standing in for Arrow type t, for astropy's metadata header."""
     if pa.types.is_fixed_size_list(t):
-        return np.zeros((0, t.list_size), t.value_type.to_pandas_dtype())
+        shape, leaf = [0], t
+        while pa.types.is_fixed_size_list(leaf):
+            shape.append(leaf.list_size)
+            leaf = leaf.value_type
+        return np.zeros(shape, leaf.to_pandas_dtype())
     if pa.types.is_string(t) or pa.types.is_large_string(t):
         return np.zeros(0, "U1")
     return np.zeros(0, t.to_pandas_dtype())
