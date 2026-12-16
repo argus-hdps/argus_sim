@@ -1,6 +1,6 @@
 [project]
 name = "argus_sim"
-version = "1.0.0"
+version = "1.0.1"
 description = "Survey simulator for the Argus Array: pointing, sky background, depth and light curves"
 keywords = ["astronomy", "survey simulation", "time-domain astronomy", "light curves", "Argus Array"]
 authors = [
