@@ -25,6 +25,7 @@ authors:
   - family-names: Law
     given-names: Nicholas M.
     affiliation: "University of North Carolina at Chapel Hill"
+    orcid: "https://orcid.org/0000-0001-9380-6457"
   - family-names: Carney
     given-names: Jonathan
     affiliation: "University of North Carolina at Chapel Hill"
@@ -86,6 +87,7 @@ references:
       - family-names: Law
         given-names: Nicholas M.
         affiliation: "University of North Carolina at Chapel Hill"
+        orcid: "https://orcid.org/0000-0001-9380-6457"
       - family-names: Carney
         given-names: Jonathan
         affiliation: "University of North Carolina at Chapel Hill"
