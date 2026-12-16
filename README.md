@@ -79,6 +79,13 @@ lc = run.inject(vis, from_mulens(event, baseline={"beta": 17.8, "rho": 17.1}, so
 it in each band, reads epochs as full HJD (taking the position from the visits), and averages the flux over each
 exposure. It needs `pip install ".[mulens]"`.
 
+A run made with `atm_variation = true` in the `[observatory]` section of the configuration (off by default) draws the
+aerosol, water vapour and ozone of every ratchet from a simple climatology (`argus_sim.atmosphere_model`), scales the
+throughput by it, and records it in the visit store as `atm_*` columns. `run.inject(vis, model, rng=rng, sed=4000.0)`
+(a blackbody temperature, or a callable f_nu(wavelength_nm)) then applies the source's colour term: the difference
+between its extinction and that of the flat-f_nu source the zero points assume, per visit. Without the columns, or
+without `sed`, `inject` behaves as before.
+
 
 ## Tutorials
 

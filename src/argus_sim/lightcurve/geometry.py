@@ -236,14 +236,21 @@ def airmass(R_mid: np.ndarray, T: np.ndarray) -> np.ndarray:
 
 
 def throughput(
-    table: dict, band: np.ndarray, X: np.ndarray, transparency: np.ndarray, field_angle: np.ndarray | None = None
+    table: dict,
+    band: np.ndarray,
+    X: np.ndarray,
+    transparency: np.ndarray,
+    field_angle: np.ndarray | None = None,
+    atm_dmag: np.ndarray | None = None,
 ) -> np.ndarray:
     """Return the full-system signal throughput signal_throughput(band, X) x transparency [x V(band, field_angle)].
 
     ``table`` holds ``airmass`` (the grid) and ``log_tp`` (one list per band index), from ``index.json``, and, for a
     run with a relative-illumination curve, ``relative_illumination`` ({"theta_deg", "rel_illum"}, one list per
     band index): the pair's throughput is then also scaled by the curve at its field angle (deg), as the run scales
-    it, and ``field_angle`` is required.
+    it, and ``field_angle`` is required.  For a run with a chromatic atmosphere (``atm_airmass`` in ``table``),
+    ``atm_dmag`` (n, n_bands, len(atm_airmass)) holds each pair's ratchet extinction table, and the throughput is
+    scaled by 10^(-0.4 dmag(X)) as the run scales it (atmosphere_model.dmag_at).
     """
     grid = np.asarray(table["airmass"], np.float64)
     out = np.empty(len(X), np.float64)
@@ -260,6 +267,13 @@ def throughput(
             sel = band == b
             if sel.any():
                 out[sel] *= np.interp(fa[sel], np.asarray(th, np.float64), np.asarray(v, np.float64))
+    if table.get("atm_airmass") is not None:
+        if atm_dmag is None:
+            raise ValueError("This store's throughput includes the per-ratchet atmosphere; pass atm_dmag.")
+        from ..atmosphere_model import dmag_at
+
+        rows = np.asarray(atm_dmag, np.float64)[np.arange(len(out)), np.asarray(band, np.int64)]
+        out *= 10.0 ** (-0.4 * dmag_at(table["atm_airmass"], rows, X))
     return out * transparency
 
 

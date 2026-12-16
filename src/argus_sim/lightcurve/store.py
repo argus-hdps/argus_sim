@@ -63,6 +63,11 @@ RATCHET_KEYS = (
     "transparency",
     "solar_activity",
 )
+# Optional per-ratchet atmospheric state of a run made with observatory.atm_variation (atmosphere_model.ATM_KEYS),
+# with ATM_DMAG the per-ratchet (band, airmass) extinction table its throughput carries.  Stores of runs without them
+# have neither, and read as before.
+ATM_KEYS = ("atm_pressure_hpa", "atm_ozone_du", "atm_tau_a500", "atm_alpha", "atm_pwv_mm")
+ATM_DMAG = "atm_dmag"
 SORTED_SCHEMA = pa.schema(
     [
         ("tanseg_id", pa.int32()),
@@ -258,6 +263,8 @@ def _census(args):
     path, check = args
     with np.load(path) as d:
         scal = {k: d[k].item() for k in RATCHET_KEYS}
+        if ATM_DMAG in d.files:
+            scal.update({k: d[k].item() for k in ATM_KEYS}, **{ATM_DMAG: np.asarray(d[ATM_DMAG], np.float64)})
         tid = d["tanseg_id"]
         pf = int(d["partial_from"])
         u, cnt = np.unique(tid, return_counts=True)
@@ -461,7 +468,8 @@ def _tile(tid: int, d: dict, geom: g.Geometry, rat: dict) -> dict:
         acc.add(bp[p], weights[:, p], lo, hi)
     n_cov_bad += int(np.sum(d["n_covered"][full] != sh.N_MINIPIX))
     worst["field_angle"] = float(np.max(np.abs(fa - d["field_angle"]), initial=0))
-    thr = g.throughput(W["tp_table"], band, X, rat["transparency"][rpos], fa)
+    dmag = rat[ATM_DMAG][rpos] if ATM_DMAG in rat else None
+    thr = g.throughput(W["tp_table"], band, X, rat["transparency"][rpos], fa, atm_dmag=dmag)
     worst["throughput"] = float(np.max(np.abs(thr / tp - 1), initial=0))
 
     n_slots = rat["n_slots"][rpos]
@@ -639,11 +647,17 @@ def build_index(
 
     git = capture_start_state()
     tp_table = throughput_table(bands, [str(b) for b in manifest["bands"]])
+    atm = manifest.get("atmosphere_variation")  # runs with observatory.atm_variation
+    atm_grid = np.asarray(atm["airmass_grid"], np.float64) if atm else None
+    if atm_grid is not None:
+        tp_table["definition"] += " x 10^(-0.4 interp(airmass, atm_airmass, ratchets.atm_dmag[ratchet, band]))"
+        tp_table["atm_airmass"] = atm_grid.tolist()
     nsigma = float(manifest.get("detection_snr", c.survey.detection_snr))
     site = run_site(manifest)
     identity = run_identity(run_dir, files)
     census_key = _digest(
         {"run": identity, "layout": geom.arrays(), "site": site, "check_every": int(check_every), "version": 1}
+        | ({} if atm_grid is None else {"atm": True})
     )
 
     # ---- stage 1: census and sort
@@ -668,6 +682,12 @@ def build_index(
             raise RuntimeError(
                 f"The recomputed partial masks differ from the run's in {int(cz['check_bad'])} of "
                 f"{int(cz['check_bits'])} bits. The layout {layout!r} or the site in the configuration is not the run's."
+            )
+        if (atm_grid is not None) != (ATM_DMAG in cz) or (
+            atm_grid is not None and cz[ATM_DMAG].shape[1:] != (len(bands), len(atm_grid))
+        ):
+            raise RuntimeError(
+                "The run manifest's atmosphere_variation and the ratchet records' atm_dmag tables do not agree."
             )
         if fresh:
             _write_atomic_npz(census_path, **cz, cache_key=np.str_(census_key))
@@ -704,6 +724,7 @@ def build_index(
         moon = moon_vectors(cz["mjd_mid"])
         n_slots = np.rint(cz["n_epochs"] * cz["exptime_s"] / 60.0).astype(np.int64)
         rat = {k: cz[k] for k in RATCHET_KEYS}
+        rat.update({k: cz[k] for k in (*ATM_KEYS, ATM_DMAG) if k in cz})
         rat.update(
             rotation=cz["rotation"],
             rotation_mid=cz["rotation_mid"],
@@ -817,7 +838,13 @@ def build_index(
     write_layout(os.path.join(index_dir, "layout.parquet"), geom, band_of_tel, bands)
     depth_groups = _write_depth(os.path.join(index_dir, "depth.parquet"), summaries, bands, labels)
     nights_columns = _write_nights(run_dir, os.path.join(index_dir, "nights.parquet"))
-    sc.write(index_dir, FORMAT_VERSION, n_ota=len(geom.tel_id), nights_columns=nights_columns)
+    sc.write(
+        index_dir,
+        FORMAT_VERSION,
+        n_ota=len(geom.tel_id),
+        nights_columns=nights_columns,
+        atm_shape=None if atm_grid is None else (len(bands), len(atm_grid)),
+    )
 
     span = _read_json(os.path.join(run_dir, "span_summary.json"))
     for p in glob.glob(os.path.join(index_dir, "pairs", "shard_*.parquet")):
@@ -853,7 +880,7 @@ def build_index(
         "periods": labels,
         "settings": _settings(prov, span),
         "depth_convention": manifest.get("depth_convention"),
-        **{k: manifest[k] for k in ("seeing", "camera_downtime") if k in manifest},
+        **{k: manifest[k] for k in ("seeing", "camera_downtime", "atmosphere_variation") if k in manifest},
         "span": span.get("span"),
         "quantisation": {"sigma_bkg_e": quant},
         "recomputed": {
@@ -1002,19 +1029,38 @@ def _write_nights(run_dir: str, path: str) -> list[str]:
     return list(table.column_names)
 
 
-def _write_table(path: str, kind: str, data: dict, n_ota: int | None = None, lens: dict | None = None) -> None:
+def _fixed_list_array(v, t: pa.DataType) -> pa.Array:
+    """Return a (possibly nested) fixed-size-list array of type ``t`` from the array ``v`` (n, *list sizes)."""
+    sizes, leaf = [], t
+    while pa.types.is_fixed_size_list(leaf):
+        sizes.append(leaf.list_size)
+        leaf = leaf.value_type
+    arr = pa.array(np.asarray(v, leaf.to_pandas_dtype()).reshape(-1), leaf)
+    types = [t]
+    while pa.types.is_fixed_size_list(types[-1].value_type):
+        types.append(types[-1].value_type)
+    for tt in reversed(types):
+        arr = pa.FixedSizeListArray.from_arrays(arr, tt.list_size)
+    return arr
+
+
+def _write_table(
+    path: str,
+    kind: str,
+    data: dict,
+    n_ota: int | None = None,
+    lens: dict | None = None,
+    atm_shape: tuple[int, int] | None = None,
+) -> None:
     """Write one store table of kind ``kind`` (``schema.FILES``) from ``data`` (column name -> array), atomically."""
-    s = sc.schema(kind, n_ota=n_ota)
+    s = sc.schema(kind, n_ota=n_ota, atm_shape=atm_shape)
     if lens:
         s = sc.with_file_metadata(s, kind, lens)
     arrays = []
     for f in s:
         v = data[f.name]
         if pa.types.is_fixed_size_list(f.type):
-            v = np.asarray(v, f.type.value_type.to_pandas_dtype())
-            arrays.append(
-                pa.FixedSizeListArray.from_arrays(pa.array(v.reshape(-1), f.type.value_type), f.type.list_size)
-            )
+            arrays.append(_fixed_list_array(v, f.type))
         else:
             arrays.append(pa.array(v, f.type))
     tmp = path + ".tmp"
@@ -1043,12 +1089,19 @@ def write_ratchets(path: str, rat: dict, n_ota: int) -> None:
     moon = np.asarray(rat["moon_altaz"], np.float64)
     for k, a in enumerate(("north", "east", "up")):
         data[f"moon_{a}"] = moon[:, k]
+    atm_shape = None
+    if ATM_DMAG in rat:  # a run with observatory.atm_variation
+        dmag = np.asarray(rat[ATM_DMAG], np.float64)
+        if dmag.ndim != 3 or len(dmag) != len(data["ratchet"]):
+            raise ValueError(f"atm_dmag has shape {dmag.shape}; expected (n_ratchets, n_bands, n_airmass).")
+        atm_shape = (int(dmag.shape[1]), int(dmag.shape[2]))
+        data.update({k: rat[k] for k in ATM_KEYS}, **{ATM_DMAG: dmag})
     rec = np.asarray(rat["ota_recorded"])
     if rec.dtype != bool:
         rec = np.unpackbits(rec, axis=1, count=n_ota).astype(bool)
     if rec.shape[1] != n_ota:
         raise ValueError(f"ota_recorded has {rec.shape[1]} flags per ratchet; the layout has {n_ota} OTAs.")
-    _write_table(path, "ratchets", dict(data, ota_recorded=rec), n_ota=n_ota)
+    _write_table(path, "ratchets", dict(data, ota_recorded=rec), n_ota=n_ota, atm_shape=atm_shape)
 
 
 def write_layout(path: str, geom: g.Geometry, band_of_tel: np.ndarray, bands: list[str]) -> None:
@@ -1090,9 +1143,13 @@ def read_ratchets(table) -> dict:
     out = {}
     names = table.column_names
     for n in names:
-        if n == "ota_recorded" or n.startswith(("rotation_", "moon_")):
+        if n in ("ota_recorded", ATM_DMAG) or n.startswith(("rotation_", "moon_")):
             continue
         out[n] = table.column(n).to_numpy()
+    if ATM_DMAG in names:  # (n, n_bands, n_airmass)
+        col = table.column(ATM_DMAG).combine_chunks()
+        nb, na = col.type.list_size, col.type.value_type.list_size
+        out[ATM_DMAG] = col.flatten().flatten().to_numpy().astype(np.float64).reshape(-1, nb, na)
     for name in ("rotation", "rotation_mid"):
         out[name] = np.stack(
             [np.stack([table.column(f"{name}_{i}{j}").to_numpy() for j in range(3)], -1) for i in range(3)], -2
@@ -1187,6 +1244,7 @@ def _run_census(pool, files: list[str], universe: np.ndarray, check_every: int) 
     t0 = time.time()
     n = len(files)
     scal = {k: [] for k in RATCHET_KEYS}
+    atm = {k: [] for k in (*ATM_KEYS, ATM_DMAG)}
     rot = np.empty((n, 3, 3))
     rot_mid = np.empty((n, 3, 3))
     noise_min, noise_max = np.empty(n), np.empty(n)
@@ -1202,6 +1260,8 @@ def _run_census(pool, files: list[str], universe: np.ndarray, check_every: int) 
         recorded.append(rec)
         for k in RATCHET_KEYS:
             scal[k].append(s[k])
+        for k in atm if ATM_DMAG in s else ():
+            atm[k].append(s[k])
         rot[i], rot_mid[i] = R, Rm
         noise_min[i], noise_max[i] = nr
         pos = np.searchsorted(universe, u)
@@ -1216,6 +1276,11 @@ def _run_census(pool, files: list[str], universe: np.ndarray, check_every: int) 
             el = time.time() - t0
             log.info(f"Census {i + 1}/{n} ratchets, {el:.0f} s, ETA {el / (i + 1) * (n - i - 1):.0f} s.")
     out = {k: np.asarray(v) for k, v in scal.items()}
+    n_atm = len(atm[ATM_DMAG])
+    if n_atm not in (0, n):
+        raise ValueError(f"{n_atm} of {n} ratchet records carry the atmospheric state (atm_*); a run has all or none.")
+    if n_atm:
+        out.update({k: np.asarray(v, np.float64) for k, v in atm.items()})
     if np.any(np.diff(out["ratchet"]) <= 0):
         raise ValueError("Ratchet numbers do not increase with the file order.")
     tel_band = np.array(sorted(tel_band), np.int64)

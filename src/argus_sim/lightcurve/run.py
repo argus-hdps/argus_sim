@@ -14,7 +14,7 @@ from ..throughput import canonical_band
 from . import geometry as g
 from . import photometry
 from .storage import Storage
-from .store import READABLE_FORMATS, build_index, dequantise, read_layout, read_ratchets
+from .store import ATM_KEYS, READABLE_FORMATS, build_index, dequantise, read_layout, read_ratchets
 
 SLOT_S = 60.0
 DAY_S = 86400.0
@@ -77,6 +77,8 @@ class SurveyRun:
         self._ota_recorded = r.get("ota_recorded")
         self._ratchet_ids = np.asarray(r["ratchet"], np.int64)
         self._transparency = np.asarray(r["transparency"], np.float64)
+        # per-ratchet atmospheric state and extinction tables (runs with observatory.atm_variation; else None)
+        self._atm_dmag = r.get("atm_dmag")
         n_slots = np.asarray(r["n_epochs"]) * np.asarray(r["exptime_s"]) / SLOT_S
         self._n_slots = np.rint(n_slots).astype(np.int64)
         self._n_frames = np.rint(SLOT_S / np.asarray(r["exptime_s"])).astype(np.int64)
@@ -155,9 +157,13 @@ class SurveyRun:
         """``photometry.limit_mag`` with this run's zero points."""
         return photometry.limit_mag(vis, self.zeropoints, **kw)
 
-    def inject(self, vis, model, *, rng, **kw):
-        """``photometry.inject`` with this run's zero points."""
-        return photometry.inject(vis, model, self.zeropoints, rng=rng, **kw)
+    def inject(self, vis, model, *, rng, sed=None, **kw):
+        """``photometry.inject`` with this run's zero points.
+
+        ``sed`` (a callable f_nu(lambda_nm) or a blackbody temperature in K) applies the source's atmospheric colour
+        term per visit when the store carries the per-ratchet atmosphere (runs with observatory.atm_variation).
+        """
+        return photometry.inject(vis, model, self.zeropoints, rng=rng, sed=sed, **kw)
 
     # ------------------------------------------------------------------ summaries
     def nights(self) -> tbl.Table:
@@ -286,7 +292,12 @@ class SurveyRun:
             if n_covered:
                 out["n_covered"][p] = g.runs_count(*runs).sum(1)
         out["throughput"] = g.throughput(
-            self._tp_table, cols["band"][rows], X, self._transparency[rp], out["field_angle"]
+            self._tp_table,
+            cols["band"][rows],
+            X,
+            self._transparency[rp],
+            out["field_angle"],
+            atm_dmag=None if self._atm_dmag is None else self._atm_dmag[rp],
         )
         return out
 
@@ -315,6 +326,7 @@ class SurveyRun:
             "field_angle": per_pair("field_angle"),
             "seeing_zenith": np.asarray(self.ratchets["seeing_zenith"], np.float64)[rsrc],
             "transparency": self._transparency[rsrc],
+            **{k: np.asarray(self.ratchets[k], np.float64)[rsrc] for k in ATM_KEYS if k in self.ratchets.colnames},
             "ratchet": cols["ratchet"][src].astype(np.int64),
             "night": np.asarray(self.ratchets["night"], np.int64)[rsrc],
             "slot": k,

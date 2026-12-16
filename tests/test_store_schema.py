@@ -165,3 +165,44 @@ def test_tile_system_text_reproduces_the_tile_ids(seed):
     ref_tid, ref_local = sh.radec_to_composite_id(ra, dec)
     np.testing.assert_array_equal(tid, ref_tid)
     np.testing.assert_array_equal(local, ref_local)
+
+
+def test_ratchets_round_trip_with_the_chromatic_atmosphere(tmp_path):
+    rat, flags = _ratchets()
+    rng = np.random.default_rng(3)
+    n = len(rat["ratchet"])
+    for k in st.ATM_KEYS:
+        rat[k] = rng.normal(size=n)
+    rat[st.ATM_DMAG] = rng.normal(size=(n, 2, 30))
+    path = str(tmp_path / "ratchets.parquet")
+    st.write_ratchets(path, rat, n_ota=12)
+    back = st.read_ratchets(pq.read_table(path))
+    for k in (*st.RATCHET_KEYS, *st.ATM_KEYS, st.ATM_DMAG):
+        np.testing.assert_array_equal(back[k], rat[k])
+    np.testing.assert_array_equal(back["ota_recorded"], flags)
+    s = pq.read_schema(path)
+    assert s.field(st.ATM_DMAG).type == pa.list_(pa.list_(pa.float64(), 30), 2)
+    assert s.names[-1] == "ota_recorded"
+    for name in (*st.ATM_KEYS, st.ATM_DMAG):
+        assert sc.field_metadata(s.field(name))["description"].startswith(sc.ATM_OPTIONAL)
+
+
+def test_ratchets_without_the_chromatic_atmosphere_have_no_atm_columns(tmp_path):
+    rat, _ = _ratchets()
+    path = str(tmp_path / "ratchets.parquet")
+    st.write_ratchets(path, rat, n_ota=12)
+    names = pq.read_schema(path).names
+    assert not [n for n in names if n.startswith("atm_")]
+    assert st.ATM_DMAG not in st.read_ratchets(pq.read_table(path))
+
+
+def test_schema_json_lists_the_optional_atmosphere_columns(tmp_path):
+    doc = json.load(open(sc.write(str(tmp_path), st.FORMAT_VERSION, n_ota=12)))
+    cols = {c["name"]: c for c in doc["files"]["ratchets.parquet"]["columns"]}
+    for name in (*st.ATM_KEYS, st.ATM_DMAG):
+        assert cols[name]["description"].startswith(sc.ATM_OPTIONAL)
+    assert cols[st.ATM_DMAG]["type"] == "fixed_size_list<fixed_size_list<double>[n_airmass]>[n_bands]"
+    doc = json.load(open(sc.write(str(tmp_path), st.FORMAT_VERSION, n_ota=12, atm_shape=(2, 30))))
+    cols = {c["name"]: c for c in doc["files"]["ratchets.parquet"]["columns"]}
+    assert cols[st.ATM_DMAG]["type"] == "fixed_size_list<fixed_size_list<double>[30]>[2]"
+    assert "atmosphere_variation" in doc["files"]["index.json"]["keys"]

@@ -122,6 +122,40 @@ def _evaluate(model, mjd, band, rows) -> np.ndarray:
     return np.asarray(m, dtype=np.float64) * np.ones(len(mjd))
 
 
+ATM_COLUMNS = ("atm_pressure_hpa", "atm_ozone_du", "atm_tau_a500", "atm_alpha", "atm_pwv_mm")
+
+
+def color_term(vis, sed) -> np.ndarray:
+    """Return the atmospheric colour term (mag) of a source of SED ``sed`` in each visit row.
+
+    The extinction of the source minus that of a flat-f_nu (AB) source at the row's atmospheric state (``atm_*``
+    columns), airmass and band (atmosphere_model.sed_color_term); the survey's throughput and zero points assume a
+    flat-f_nu source, so a source gives 10^(-0.4 color_term) times the electrons its AB magnitude implies.
+    ``sed`` is a callable f_nu(lambda_nm) (any normalisation) or a blackbody temperature (K).  Rows sharing a state,
+    airmass and band are computed once.
+    """
+    from ..atmosphere_model import AtmosphereParams, blackbody_fnu, sed_color_term
+    from ..throughput import canonical_band
+
+    missing = [k for k in ATM_COLUMNS if k not in vis.colnames]
+    if missing:
+        raise KeyError(f"the visits have no atmospheric state columns {missing}; the run had no atm_variation")
+    f = sed if callable(sed) else blackbody_fnu(float(sed))
+    band = np.array([canonical_band(b) for b in np.asarray(vis["band"]).astype(str)])
+    names, bidx = np.unique(band, return_inverse=True)
+    key = np.column_stack([*(_f(vis, k) for k in ATM_COLUMNS), _f(vis, "airmass"), bidx.ravel().astype(np.float64)])
+    uniq, inv = np.unique(key, axis=0, return_inverse=True)
+    inv = inv.ravel()
+    ct = sed_color_term(AtmosphereParams(*uniq[:, :5].T), uniq[:, 5], f)
+    out = np.empty(len(uniq))
+    for i, b in enumerate(names):
+        if b not in ct:
+            raise KeyError(f"no atmospheric band model for band {b!r}; it has {sorted(ct)}")
+        sel = uniq[:, 6] == i
+        out[sel] = ct[b][sel]
+    return out[inv]
+
+
 INJECT_PASSTHROUGH = ("source", "tanseg_id", "subarray", "ratchet", "night", "slot", "frame", "n_frames")
 
 
@@ -135,6 +169,7 @@ def inject(
     cadence: str = "slot",
     nsigma: float = 5.0,
     source_poisson: bool = True,
+    sed=None,
 ) -> tbl.Table:
     """Simulate photometry of a model light curve at the visits.
 
@@ -158,30 +193,47 @@ def inject(
     floor does not average down over its frames. The ``_ujy`` columns give the same fluxes in microjansky
     (AB 23.9 = 1 uJy); they do not depend on exposure time or throughput, so rows can be averaged.
     ``limit_mag`` is the row's nsigma limit, the same as ``limit_mag(vis)`` for slots.
+
+    ``sed`` (a callable f_nu(lambda_nm) or a blackbody temperature in K), with visits that carry the per-ratchet
+    atmosphere (``atm_*`` columns, from a run with observatory.atm_variation), applies the source's colour term
+    (:func:`color_term`): the source's electrons are scaled by 10^(-0.4 color_term), so ``flux_true``, ``flux_obs``
+    and ``mag_obs`` are what a flat-f_nu calibration would report, while ``mag_true`` stays the model magnitude.  The
+    output then has a ``color_term`` column (mag).  Without ``sed``, or without the columns (a warning), the result
+    is the same as without the argument.
     """
     if cadence not in CADENCES:
         raise ValueError(f"cadence must be one of {CADENCES}, not {cadence!r}")
     frac_floor = float(floor) / MAG_PER_FRAC
+    dm = None
+    if sed is not None:
+        if all(c in vis.colnames for c in ATM_COLUMNS):
+            dm = color_term(vis, sed)
+        else:
+            import warnings
+
+            warnings.warn("inject: sed ignored, the visits carry no atmospheric state (atm_*)", stacklevel=2)
     slot_of, k, frame_mjd = _frames(vis)
     frame_band = np.asarray(vis["band"]).astype(str)[slot_of]
     mag_frame = _evaluate(model, frame_mjd, frame_band, lambda: _frame_table(vis, slot_of, k, frame_mjd))
     if cadence == "native":
         rows = _frame_table(vis, slot_of, k, frame_mjd)
         per_mag0 = _electrons_per_mag0(rows, zeropoints)
+        src_mag0 = per_mag0 if dm is None else per_mag0 * 10.0 ** (-0.4 * dm[slot_of])
         mag_true = mag_frame
-        flux_true = per_mag0 * 10.0 ** (-0.4 * mag_true)
+        flux_true = src_mag0 * 10.0 ** (-0.4 * mag_true)
         var_stat = _f(rows, "sigma_bkg_e") ** 2 + (flux_true if source_poisson else 0.0)
         lim = limit_mag(rows, zeropoints, nsigma=nsigma, source_poisson=source_poisson, per="frame")
     else:
         rows = vis
         n = np.asarray(vis["n_frames"], dtype=np.int64)
         per_mag0 = _electrons_per_mag0(rows, zeropoints)
-        s_frame = per_mag0[slot_of] * 10.0 ** (-0.4 * mag_frame)
+        src_mag0 = per_mag0 if dm is None else per_mag0 * 10.0 ** (-0.4 * dm)
+        s_frame = src_mag0[slot_of] * 10.0 ** (-0.4 * mag_frame)
         s_sum = np.bincount(slot_of, s_frame, minlength=len(rows))
         flux_true = s_sum / n
         single = n == 1
         with np.errstate(divide="ignore"):
-            mag_true = -2.5 * np.log10(flux_true / per_mag0)
+            mag_true = -2.5 * np.log10(flux_true / src_mag0)
         mag_true[single] = mag_frame[single[slot_of]]
         var_stat = (n * _f(rows, "sigma_bkg_e") ** 2 + (s_sum if source_poisson else 0.0)) / n**2
         lim = limit_mag(rows, zeropoints, nsigma=nsigma, source_poisson=source_poisson, per="slot")
@@ -218,6 +270,8 @@ def inject(
     for name in INJECT_PASSTHROUGH:
         if name in rows.colnames:
             out[name] = rows[name]
+    if dm is not None:
+        out["color_term"] = dm[slot_of] if cadence == "native" else dm
     out.meta.update(cadence=cadence, floor=float(floor), nsigma=float(nsigma), source_poisson=bool(source_poisson))
     return out
 
