@@ -11,6 +11,7 @@ import warnings
 import astropy.table as tbl
 import astropy.time as atime
 import numpy as np
+import pyarrow.parquet as pq
 import pytest
 
 from argus_sim import atmosphere_model as am
@@ -223,8 +224,8 @@ def store(lc_index, tmp_path_factory):
 def _a_visit_table(run, path):
     from argus_sim import skymap_shim as sh
 
-    t = np.load(os.path.join(path, "tiles.npz"))
-    tid = int(t["tanseg_id"][np.argmax(t["n_rows"])])
+    t = pq.read_table(os.path.join(path, "tiles.parquet"), columns=["tanseg_id", "n_rows"])
+    tid = int(t["tanseg_id"].to_numpy()[np.argmax(t["n_rows"].to_numpy())])
     ra, dec = sh.tile_center(np.array([tid]))
     return run.visits(float(np.asarray(ra)[0]), float(np.asarray(dec)[0]), position="exact")
 
@@ -236,10 +237,9 @@ def test_a_store_without_atmosphere_columns_opens_and_ignores_sed(store, tmp_pat
 
     old = str(tmp_path / "old")
     shutil.copytree(store, old)
-    r = dict(np.load(os.path.join(old, "ratchets.npz")))
-    for k in (*am.ATM_KEYS, "atm_dmag"):
-        r.pop(k, None)
-    np.savez_compressed(os.path.join(old, "ratchets.npz"), **r)
+    path = os.path.join(old, "ratchets.parquet")
+    t = pq.read_table(path)
+    pq.write_table(t.drop_columns([k for k in (*am.ATM_KEYS, "atm_dmag") if k in t.column_names]), path)
     idx = json.load(open(os.path.join(old, "index.json")))
     idx["throughput_table"].pop("atm_airmass", None)
     with open(os.path.join(old, "index.json"), "w") as f:
@@ -260,7 +260,7 @@ def test_a_store_with_atmosphere_columns_carries_them_into_visits(store):
     from argus_sim.lightcurve import SurveyRun
 
     with SurveyRun(store) as run:
-        if "atm_dmag" not in np.load(os.path.join(store, "ratchets.npz")).files:
+        if "atm_dmag" not in pq.read_schema(os.path.join(store, "ratchets.parquet")).names:
             pytest.skip("ARGUS_LC_RUN was made without observatory.atm_variation")
         vis = _a_visit_table(run, store)
         assert all(k in vis.colnames for k in am.ATM_KEYS)
