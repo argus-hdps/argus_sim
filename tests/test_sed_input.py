@@ -76,6 +76,16 @@ def test_flat_fnu_full_system_matches_existing_ab_treatment(setup_photometry, ba
     np.testing.assert_allclose(got.to_value(u.electron / u.second), expected.to_value(u.electron / u.second), rtol=3e-4)
 
 
+@pytest.mark.parametrize("band", ["beta", "rho"])
+def test_optics_curve_agrees_with_the_band_average_for_a_flat_source_at_the_reference_airmass(setup_photometry, band):
+    """The band-averaged optics efficiency is the curve's flat-source average at airmass 1.15."""
+    tp, ab = setup_photometry
+    fnu = np.full(tp.wav.size, 3.1e-27) * u.erg / (u.second * u.cm**2 * u.Hz)
+    curve = ab.electrons_from_sed(band, tp.wav, fnu, airmass=1.15)
+    const = ab.electrons_from_sed(band, tp.wav, fnu, airmass=1.15, optics_curve=False)
+    np.testing.assert_allclose(curve.value, const.value, rtol=1e-3)
+
+
 def test_transparency_is_grey_multiplicative_factor(setup_photometry):
     """Grey transparency scales the detected electron rate linearly."""
     tp, ab = setup_photometry

@@ -84,14 +84,19 @@ def sed_flambda(spec: str, lam_nm) -> np.ndarray:
 def dcr_coefficients(bands, sed: str, pressure_mb: float = PRESSURE_MB, temp_c: float = TEMP_C) -> dict[str, float]:
     """RMS chromatic refraction per unit tan z (arcsec) of each band for a source SED.
 
-    Photon-weighted over filter x QE x atmosphere (airmass 1) x F_lambda lambda; the band-averaged optics
-    efficiency is constant across a band and drops out.
+    Photon-weighted over filter x optics transmission curve x QE x atmosphere (airmass 1) x F_lambda lambda.
     """
     from .throughput import SystemThroughput
 
     tp = SystemThroughput()
     lam = np.asarray(getattr(tp.wav, "value", tp.wav), np.float64)
-    base = sed_flambda(sed, lam) * lam * np.asarray(tp.qe_wav, float) * np.asarray(tp.filt_wav["atmosphere"], float)
+    base = (
+        sed_flambda(sed, lam)
+        * lam
+        * np.asarray(tp.optics_wav, float)
+        * np.asarray(tp.qe_wav, float)
+        * np.asarray(tp.filt_wav["atmosphere"], float)
+    )
     r = refractivity(lam, pressure_mb, temp_c) * ARCSEC_PER_RAD
     out = {}
     for b in bands:

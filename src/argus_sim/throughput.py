@@ -29,8 +29,8 @@ def canonical_band(name) -> str:
 # Efficiency of the telescope optics (the fraction of the light entering the aperture that the optics deliver to the
 # sensor), one band average per filter.  Each value is the optics transmission (optics_throughput.csv,
 # SystemThroughput.optics_wav) averaged over the filter x QE x atmosphere photon-rate response of that filter at
-# airmass 1.15, the typical survey airmass, with the weighting build_band_params uses for the signal.  The survey
-# uses these band averages; the curve gives the colour dependence (SystemThroughput.response).
+# airmass 1.15, the typical survey airmass, with the weighting build_band_params uses for the signal.  They are
+# summaries: the survey (build_band_params, SpectralSky) integrates the curve itself.
 # Scaled by throughput_loss.
 OPTICS_EFFICIENCY: Dict[str, float] = {
     "beta": 0.785,
@@ -186,7 +186,8 @@ class SystemThroughput:
         Electrons detected from a source are proportional to its photon flux weighted by this curve, so a band flux
         computed with it carries the source's colour.  The survey's zero points use its flat-f_nu average instead:
         a source with a spectrum that is not flat in f_nu gives a different number of electrons per filter-only AB
-        flux than a flat one, by up to a few tenths of a magnitude for very red or very blue sources.  The shape is
+        flux than a flat one: natural minus filter-only magnitude is -0.20 (beta) and +0.16 (rho) for a 3,500 K
+        blackbody and -0.26 and +0.29 at 2,500 K, but under 0.1 mag for hot sources (+0.06, -0.08 at 30,000 K).  The shape is
         what matters; scale it as needed (a passband normalised to unit flat-f_nu response gives the AB flux whose
         electrons the survey's zero point and throughput predict).
         """

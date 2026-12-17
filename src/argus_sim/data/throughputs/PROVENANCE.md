@@ -15,8 +15,9 @@ are converted to nm at load time in `throughput.py` or `spectral_sky.py`.
 |------|-------------|-------|--------|
 | `optics_throughput.csv` | Total transmission of the PlaneWave DR-280 optics: corrector, sensor window and both mirror reflections | nm, fraction 0–1 | Combined from manufacturer glass transmission data and PlaneWave mirror reflectivity |
 
-The survey uses its band averages (`throughput.OPTICS_EFFICIENCY`, weighted by the filter x QE x atmosphere photon
-rate at airmass 1.15); the curve sets the colour dependence of `SystemThroughput.response`.
+The survey integrates this curve in the signal efficiency and the sky (`spectral_sky.build_band_params`,
+`SpectralSky`). Its band averages (`throughput.OPTICS_EFFICIENCY`, weighted by the filter x QE x atmosphere photon
+rate at airmass 1.15) are kept as summaries.
 
 ## Atmosphere
 
@@ -72,8 +73,8 @@ cross-section with attribution matches common practice, but it is not an explici
 
 ## Optics
 
-The telescope optics enter as one band-averaged efficiency per filter, `OPTICS_EFFICIENCY` in `throughput.py`
-(no file). Each value is the optics transmission averaged over that filter's photon-rate response (filter x
+The band-averaged optics efficiency per filter, `OPTICS_EFFICIENCY` in `throughput.py` (no file), summarises the
+curve; runs made before the survey integrated the curve itself used it in its place. Each value is the optics transmission averaged over that filter's photon-rate response (filter x
 detector QE x atmosphere at airmass 1.15, the typical survey airmass), which is the weighting
 `spectral_sky.build_band_params` uses for the signal. The beta and rho values (0.785, 0.835) were recomputed for the
 beam-averaged curves below with the same optics transmission curve as before.

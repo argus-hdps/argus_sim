@@ -94,7 +94,7 @@ def test_band_extinction_matches_build_transmission(reference, model, x):
 def test_band_extinction_matches_pipeline_eta():
     """Against ArgusSim's own eta(X) table (shipped file through SystemThroughput), beer mode is within 0.5 mmag.
 
-    The pipeline applies the optics as a band-averaged constant, so the comparison drops the optics curve.
+    Both use the optics transmission curve (band_model's default).
 
     The pipeline interpolates the zenith T onto the throughput grid and then raises it to X; this module raises to X
     on the 0.1 nm component grid and then interpolates.  Across the O2 B band and the 690-700 nm H2O lines in rho
@@ -105,7 +105,7 @@ def test_band_extinction_matches_pipeline_eta():
 
     tp = SystemThroughput(filters={"beta": True, "rho": True})
     bp = build_band_params(["beta", "rho"], tp, ABPhot(tp, collecting_area=1.0 * u.cm**2))
-    m = band_model(tp, optics=False)
+    m = band_model(tp)
     for x in AIRMASSES:
         e = band_extinction(AtmosphereParams(), x, model=m, h2o_scaling="beer")
         for b in ("beta", "rho"):
