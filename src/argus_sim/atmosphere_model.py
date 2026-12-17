@@ -14,8 +14,8 @@ modelled.  Two differences from ``build_transmission(...) ** X`` follow from the
 * H2O scales inside the k-distribution, sum_j w_j exp(-tau_j PWV X / PWV_ref), instead of raising the bin-mean
   transmission to X.  The two agree at X = 1 and differ only in partly saturated H2O bins (the k-distribution is
   the better approximation of the bin-mean line-by-line transmission at X != 1, as it is for a PWV change).  In
-  the rho band this moves the extinction of an AB source by -0.45 mmag at X = 1.5 and -1.0 mmag at X = 2 (beta:
-  < 0.001 mmag).  ``h2o_scaling="beer"`` gives the existing (sum_j w_j exp(-k_j PWV))^X instead.
+  the rho band this moves the extinction of an AB source by -0.41 mmag at X = 1.5 and -0.95 mmag at X = 2 (beta:
+  < 0.002 mmag).  ``h2o_scaling="beer"`` gives the existing (sum_j w_j exp(-k_j PWV))^X instead.
 * The O2 lines are stored as -ln of a bin-mean transmission, so ``tau_O2 X`` is exactly the existing ``T_O2 ** X``.
 
 The array functions take an array module ``xp`` (``numpy`` by default; ``jax.numpy`` works and is differentiable,
@@ -29,14 +29,17 @@ signal efficiency
     eta(X) = int R(nu) QE(nu) O(nu) T(nu; theta, X) f_nu(nu) dnu / nu  /  int R(nu) QE(nu) O(nu) f_nu(nu) dnu / nu
 
 for a flat-f_nu (AB) source by default or a given SED, with O the optics transmission curve.
-:func:`argus_sim.spectral_sky.build_band_params` tabulates the same eta with O replaced by a band-averaged constant
-(``band_model(optics=False)``), which overstates the flat-source beta extinction by 11 mmag at X = 2 relative to
-X = 1.15 (rho: 1 mmag).
+:func:`argus_sim.spectral_sky.build_band_params` tabulates the same eta for the survey.  Before it used the optics
+curve it replaced O by a band-averaged constant (``band_model(optics=False)``); relative to X = 1.15, where the
+constants were defined, that overstated the flat-source beta extinction by 11 mmag at X = 2 and 23 mmag at X = 3 and
+understated it by 2 mmag at X = 1 (rho: 1.4 mmag at X = 2).  Runs and visit stores made before the change carry that
+residual, the same for every SED.
 
 Per-ratchet variation (``observatory.atm_variation``, off by default): :func:`climatology_by_ratchet` draws a state per
 ratchet, :func:`dmag_table` gives its flat-f_nu extinction change from the default state on :data:`ATM_AIRMASS_GRID`,
 which the survey applies to its throughput and records with the state (epoch records and visit store, ``atm_*``), and
-:func:`sed_color_term` gives a source's colour term at a recorded state for ``inject(..., sed=...)``.
+:func:`sed_color_term` gives a source's colour term at a recorded state for ``inject(..., sed=...)``, and
+:func:`natural_mags` the source's above-atmosphere magnitudes through the same response.
 """
 
 from __future__ import annotations
@@ -151,8 +154,8 @@ def band_model(
     ``throughput`` is a :class:`argus_sim.throughput.SystemThroughput` (default: a new one with ``bands``).  The
     transmission is linearly interpolated in wavelength onto the throughput grid, as SystemThroughput interpolates
     the zenith profile file.  The band weights are filter x QE x the optics transmission curve, the full system
-    response; ``optics=False`` drops the optics curve, as ``build_band_params`` does (it applies the optics as one
-    band-averaged constant, which cancels in its ratios).
+    response, as ``build_band_params`` uses; ``optics=False`` drops the optics curve (the band-averaged constant of
+    runs made before build_band_params used the curve).
     """
     if throughput is None:
         from .throughput import SystemThroughput
@@ -246,7 +249,7 @@ ATM_KEYS = ("atm_pressure_hpa", "atm_ozone_du", "atm_tau_a500", "atm_alpha", "at
 # Airmass grid of the per-ratchet extinction tables (atm_dmag).  The survey and the visit store both evaluate the
 # chromatic throughput factor by linear interpolation on it (:func:`dmag_at`), so the two agree exactly.  Linear
 # interpolation of dmag(X) on it is good to < 0.1 mmag at X <= 3 for aerosol up to 10x the default
-# (tests/test_atm_variation.py).
+# (tests/test_atm_variation.py), and to 2 mmag between X = 3 and 10.
 ATM_AIRMASS_GRID = np.concatenate([[0.0], np.linspace(1.0, 3.0, 21), [3.5, 4.0, 5.0, 6.0, 8.0, 10.0, 15.0, 20.0, 40.0]])
 
 
@@ -395,3 +398,81 @@ def sed_color_term(
             ext_flat = -2.5 * np.log10(_trapezoid(w * t_nu, m.nu, np) / _trapezoid(w, m.nu, np))
             out[b][sl] = ext_sed - ext_flat
     return out
+
+
+def natural_mags(sed, model: BandModel | None = None) -> dict:
+    """Natural-system AB magnitude of a source of SED ``sed`` above the atmosphere, per band.
+
+    m_b = -2.5 log10( int w_b f_nu dnu / int w_b dnu ) - 48.60, with w_b = R QE O / nu the photon-counting weights of
+    :func:`band_model` (filter x detector QE x optics, the response that :func:`sed_color_term` uses).  A flat-f_nu
+    source has the same magnitude in every band, so the survey zero points (for a flat source) convert m_b to
+    electrons (in runs made before build_band_params used the optics curve, up to the residual of the module
+    docstring: 2 mmag at X = 1 and 11 mmag at X = 2 in beta).  ``sed`` is a callable f_nu(lambda_nm) or an array on ``model.nu``: in erg s^-1 cm^-2 Hz^-1 the
+    magnitudes are absolute, in any other normalisation only their differences (the colours) mean anything.
+    This differs from :meth:`argus_sim.ab_system.ABPhot.mag_from_sed`, which integrates through the filter alone.
+    """
+    m = model if model is not None else _default_band_model()
+    f = _sed_on_grid(sed, m, np)
+    return {
+        b: -2.5 * np.log10(_trapezoid(w * f, m.nu, np) / _trapezoid(w, m.nu, np)) - 48.60 for b, w in m.weights.items()
+    }
+
+
+class BandSupport(NamedTuple):
+    """One band's part of a :class:`BandModel`: where its weights are non-zero (see :func:`band_support`)."""
+
+    lam_nm: np.ndarray  # wavelengths (nm) of the band's frequency samples, in frequency order
+    nu: np.ndarray  # frequency samples (Hz, ascending)
+    weights: np.ndarray  # R QE O / nu on nu
+    model: BandModel  # a BandModel restricted to these samples, with the components cut to what they need
+
+
+def band_support(band: str, model: BandModel | None = None) -> BandSupport:
+    """Return ``band``'s non-zero part of ``model``: evaluate a source's spectrum at ``lam_nm`` for :func:`source_mags`.
+
+    The atmosphere is then computed only on the component wavelengths these samples interpolate from.
+    """
+    m = model if model is not None else _default_band_model()
+    if band not in m.weights:
+        raise KeyError(f"no band model for band {band!r}; it has {sorted(m.weights)}")
+    w = np.asarray(m.weights[band], np.float64)
+    idx = np.flatnonzero(w > 0)
+    lo, hi = int(m.i0[idx].min()), int(m.i0[idx].max()) + 2
+    n_lam = len(m.components["lam_nm"])
+    comps = {
+        k: (v[lo:hi] if isinstance(v, np.ndarray) and v.ndim >= 1 and v.shape[0] == n_lam else v)
+        for k, v in m.components.items()
+    }
+    sub = BandModel(comps, m.nu[idx], m.i0[idx] - lo, m.w1[idx], {band: w[idx]})
+    return BandSupport(2.99792458e17 / m.nu[idx], m.nu[idx], w[idx], sub)
+
+
+def source_mags(
+    params: AtmosphereParams, airmass, fnu, support: BandSupport, h2o_scaling: str = "kdist", chunk: int = 256
+) -> tuple[np.ndarray, np.ndarray]:
+    """Natural-system magnitudes of a source with a spectrum per row, above the atmosphere and through it.
+
+    ``fnu`` has shape (n, len(support.lam_nm)): f_nu (erg s^-1 cm^-2 Hz^-1) of each row's spectrum at
+    ``support.lam_nm``; ``params`` fields and ``airmass`` are length n (or scalars).  Returns ``(m_nat, m_atm)``:
+
+        m_nat = -2.5 log10( int w f_nu dnu / int w dnu ) - 48.60                 (natural_mags, per row)
+        m_atm = -2.5 log10( int w f_nu T dnu / int w T dnu ) - 48.60
+
+    with w the band's weights and T(theta, X) the atmosphere.  m_atm is the magnitude that the survey's flat-f_nu
+    zero point and throughput (which include a flat source's extinction) convert to electrons, and
+    m_atm - m_nat is the row's colour term (:func:`sed_color_term` for a fixed spectrum).
+    """
+    m, w, nu = support.model, support.weights, support.nu
+    f = np.asarray(fnu, np.float64)
+    if f.ndim != 2 or f.shape[1] != len(nu):
+        raise ValueError(f"fnu must have shape (n, {len(nu)}), not {f.shape}")
+    n = f.shape[0]
+    x = np.broadcast_to(np.asarray(airmass, np.float64), (n,))
+    p = AtmosphereParams(*(np.broadcast_to(np.asarray(v, np.float64), (n,)) for v in params))
+    m_nat = -2.5 * np.log10(_trapezoid(w * f, nu, np) / _trapezoid(w, nu, np)) - 48.60
+    m_atm = np.empty(n)
+    for s in range(0, n, chunk):
+        sl = slice(s, s + chunk)
+        t = _transmission_nu(AtmosphereParams(*(v[sl] for v in p)), x[sl], m, np, h2o_scaling)
+        m_atm[sl] = -2.5 * np.log10(_trapezoid(w * f[sl] * t, nu, np) / _trapezoid(w * t, nu, np)) - 48.60
+    return m_nat, m_atm

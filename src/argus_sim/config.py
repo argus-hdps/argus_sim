@@ -103,7 +103,7 @@ class Observatory:
     # exponent, PWV, ozone; pressure fixed) from the climatology of atmosphere_model.climatology_by_ratchet, and its
     # flat-f_nu throughput is scaled per band by the extinction change from the default state
     # (atmosphere_model.dmag_table).  The states are recorded per ratchet (epoch records atm_*; visit store columns
-    # atm_*), and SurveyRun.inject(..., sed=...) then applies a source's colour term.  Draws come from per-night
+    # atm_*), and SurveyRun.inject(..., sed=..., sed_band=...) applies a source's colour term at them.  Draws come from per-night
     # generators seeded by (seed, night) and the plan-wide ratchet seeds: shard-safe, and no other draw changes.
     # Turn it on in the TOML file with  [observatory]  atm_variation = true.
     atm_variation: bool = False

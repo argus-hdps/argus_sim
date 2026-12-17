@@ -17,7 +17,7 @@ import pytest
 from argus_sim import atmosphere_model as am
 from argus_sim.lightcurve import geometry as g
 from argus_sim.lightcurve import inject
-from argus_sim.lightcurve.photometry import color_term
+from argus_sim.lightcurve.photometry import color_term, sed_colors
 
 ZP = {
     "beta": {"zp_photons_per_sec": 799614287.18, "band_qe": 0.79196},
@@ -169,33 +169,126 @@ def _const(mag):
     return lambda mjd, band: np.full(len(mjd), mag)
 
 
+def _flat(lam_nm):
+    return np.ones_like(np.asarray(lam_nm, np.float64))
+
+
 @pytest.mark.parametrize("cadence", ["slot", "native"])
-def test_inject_without_sed_or_columns_is_bit_identical(cadence):
-    """Atmosphere columns without sed, or sed without columns, change nothing."""
+def test_inject_with_atmosphere_columns_or_a_flat_sed_is_unchanged(cadence):
+    """Atmosphere columns without sed change nothing; a flat-f_nu SED has no colour and no colour term."""
     with_cols, without = _visits(), _visits(atm=False)
     ref = inject(without, _const(17.0), ZP, rng=np.random.default_rng(5), cadence=cadence)
     a = inject(with_cols, _const(17.0), ZP, rng=np.random.default_rng(5), cadence=cadence)
-    with pytest.warns(UserWarning, match="sed ignored"):
-        b = inject(without, _const(17.0), ZP, rng=np.random.default_rng(5), cadence=cadence, sed=5000.0)
-    for out in (a, b):
-        assert out.colnames == ref.colnames
+    assert a.colnames == ref.colnames
+    for k in ref.colnames:
+        np.testing.assert_array_equal(np.asarray(a[k]), np.asarray(ref[k]))
+    for vis in (with_cols, without):
+        b = inject(vis, _const(17.0), ZP, rng=np.random.default_rng(5), cadence=cadence, sed=_flat, sed_band="beta")
+        np.testing.assert_allclose(b["color_term"], 0.0, atol=1e-12)
         for k in ref.colnames:
-            np.testing.assert_array_equal(np.asarray(out[k]), np.asarray(ref[k]))
+            if ref[k].dtype.kind == "f":
+                np.testing.assert_allclose(np.asarray(b[k], float), np.asarray(ref[k], float), rtol=1e-12, atol=1e-12)
+            else:
+                np.testing.assert_array_equal(np.asarray(b[k]), np.asarray(ref[k]))
 
 
-def test_inject_with_an_sed_scales_the_source_by_its_colour_term():
-    """The source's electrons are scaled by 10^(-0.4 colour term); mag_true stays the model's."""
+def test_inject_with_an_sed_sets_the_colours_and_the_colour_term():
+    """The model sets sed_band; the other band gets the SED's colour; electrons are scaled by the colour term."""
     vis = _visits()
     ref = inject(vis, _const(17.0), ZP, rng=np.random.default_rng(5))
+    seen = []
+
+    def model(mjd, band):
+        seen.append(set(np.asarray(band).astype(str)))
+        return np.full(len(mjd), 17.0)
+
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        out = inject(vis, _const(17.0), ZP, rng=np.random.default_rng(5), sed=3500.0)
+        out = inject(vis, model, ZP, rng=np.random.default_rng(5), sed=3500.0, sed_band="rho")
+    assert seen == [{"rho"}]  # the model is only asked for the normalisation band
+    col = sed_colors(3500.0, "rho")
+    assert col["rho"] == 0.0 and col["beta"] > 1.0  # a 3,500 K star is red
+    off = np.where(np.asarray(vis["band"]) == "beta", col["beta"], 0.0)
     ct = color_term(vis, 3500.0)
     np.testing.assert_allclose(out["color_term"], ct)
-    np.testing.assert_allclose(out["flux_true_e"], ref["flux_true_e"] * 10 ** (-0.4 * ct), rtol=1e-12)
-    np.testing.assert_allclose(out["mag_true"], 17.0)  # the model magnitude
+    np.testing.assert_allclose(out["mag_true"], 17.0 + off)  # natural-system magnitude above the atmosphere
+    np.testing.assert_allclose(out["flux_true_e"], ref["flux_true_e"] * 10 ** (-0.4 * (off + ct)), rtol=1e-12)
     # a callable f_nu(lambda) gives the same as the temperature
     np.testing.assert_allclose(color_term(vis, am.blackbody_fnu(3500.0)), ct)
+
+
+def test_inject_with_an_sed_passes_the_visits_to_a_model_that_wants_them():
+    """A model with a vis parameter still gets the rows, and is evaluated in sed_band."""
+    vis = _visits()
+
+    def model(mjd, band, vis):
+        assert len(vis) == len(mjd) and set(np.asarray(band).astype(str)) == {"beta"}
+        return 17.0 + 0.1 * np.asarray(vis["airmass"])
+
+    out = inject(vis, model, ZP, rng=np.random.default_rng(5), sed=6000.0, sed_band="beta")
+    off = np.where(np.asarray(vis["band"]) == "rho", sed_colors(6000.0, "beta")["rho"], 0.0)
+    np.testing.assert_allclose(out["mag_true"], 17.0 + 0.1 * np.asarray(vis["airmass"]) + off)
+
+
+def test_inject_without_atmosphere_columns_uses_the_default_state():
+    """Without atm_* columns the colour term is that of the default state, which the survey throughput assumed."""
+    out = inject(_visits(atm=False), _const(17.0), ZP, rng=np.random.default_rng(5), sed=4000.0, sed_band="beta")
+    np.testing.assert_allclose(out["color_term"], color_term(_visits(), 4000.0), rtol=1e-12)
+
+
+def test_inject_needs_sed_and_sed_band_together():
+    """Sed without sed_band, or sed_band without sed, is refused."""
+    vis = _visits()
+    with pytest.raises(ValueError, match="sed_band"):
+        inject(vis, _const(17.0), ZP, rng=np.random.default_rng(5), sed=4000.0)
+    with pytest.raises(ValueError, match="only used with sed"):
+        inject(vis, _const(17.0), ZP, rng=np.random.default_rng(5), sed_band="beta")
+    with pytest.raises(KeyError, match="sed_band"):
+        inject(vis, _const(17.0), ZP, rng=np.random.default_rng(5), sed=4000.0, sed_band="zz")
+
+
+@pytest.mark.parametrize(
+    ("sed", "error", "match"),
+    [
+        (True, TypeError, "blackbody temperature"),
+        (np.ones(10), TypeError, "blackbody temperature"),
+        (-3000.0, ValueError, "positive"),
+        (lambda lam: -np.ones_like(lam), ValueError, "non-negative"),
+        (lambda lam: np.where(np.asarray(lam) > 540.0, 1.0, np.nan), ValueError, "finite"),
+        (lambda lam: np.zeros_like(lam), ValueError, "zero throughout band"),
+    ],
+)
+def test_inject_refuses_a_bad_sed(sed, error, match):
+    """A bool, an array, a non-positive temperature, a negative or non-finite SED, or one dark in a band."""
+    with pytest.raises(error, match=match):
+        inject(_visits(), _const(17.0), ZP, rng=np.random.default_rng(5), sed=sed, sed_band="beta")
+
+
+def test_natural_mags_are_ab_for_a_flat_source_and_match_the_full_system_electrons():
+    """A flat 0-mag AB source is 0 mag in every band, and the magnitudes agree with ABPhot.electrons_from_sed.
+
+    Without atmosphere, with the optics curve, and with the band-averaged optics when band_model drops the curve.
+    """
+    import astropy.units as u
+
+    from argus_sim.ab_system import ABPhot
+
+    m0 = am.natural_mags(lambda lam: np.full(np.shape(lam), 10 ** (-0.4 * 48.60)))
+    for v in m0.values():
+        assert v == pytest.approx(0.0, abs=1e-9)
+    ab = ABPhot()
+    lam = np.linspace(300.0, 1100.0, 8001) * u.nm
+    unit = u.erg / u.s / u.cm**2 / u.Hz
+    no_curve = am.band_model(optics=False)
+    for T in (3500.0, 10000.0):
+        f = am.blackbody_fnu(T)
+        for curve, model in ((True, None), (False, no_curve)):
+            nat = am.natural_mags(f, model)
+            for b in ("beta", "rho"):
+                e = ab.electrons_from_sed(b, lam, f(lam.value) * unit, airmass=0.0, optics_curve=curve).value
+                e0 = ab.electrons_from_sed(b, lam, np.ones(lam.size) * unit, airmass=0.0, optics_curve=curve).value
+                # m_b of the SED relative to a flat source of the same f_nu scale (0 mag at f_nu = 1)
+                assert nat[b] + 48.60 == pytest.approx(-2.5 * np.log10(e / e0), abs=1e-3)
 
 
 @pytest.mark.parametrize(("band", "expected", "tol"), [("beta", 33.9, 1.0), ("rho", 10.6, 1.2)])
@@ -231,8 +324,8 @@ def _a_visit_table(run, path):
 
 
 @pytest.mark.needs_lc_run
-def test_a_store_without_atmosphere_columns_opens_and_ignores_sed(store, tmp_path):
-    """Strip the atmosphere from the store (as a store built before it): it opens, and inject ignores sed."""
+def test_a_store_without_atmosphere_columns_opens_and_uses_the_default_state(store, tmp_path):
+    """Strip the atmosphere from the store (as one built before it): it opens, and the colour term is the default's."""
     from argus_sim.lightcurve import SurveyRun
 
     old = str(tmp_path / "old")
@@ -247,11 +340,8 @@ def test_a_store_without_atmosphere_columns_opens_and_ignores_sed(store, tmp_pat
     with SurveyRun(old) as run:
         vis = _a_visit_table(run, old)
         assert len(vis) and not any(k in vis.colnames for k in am.ATM_KEYS)
-        ref = run.inject(vis, _const(17.0), rng=np.random.default_rng(2))
-        with pytest.warns(UserWarning, match="sed ignored"):
-            out = run.inject(vis, _const(17.0), rng=np.random.default_rng(2), sed=4000.0)
-        for k in ref.colnames:
-            np.testing.assert_array_equal(np.asarray(out[k]), np.asarray(ref[k]))
+        out = run.inject(vis, _const(17.0), rng=np.random.default_rng(2), sed=4000.0, sed_band="beta")
+        np.testing.assert_allclose(out["color_term"], color_term(vis, 4000.0))
 
 
 @pytest.mark.needs_lc_run
@@ -267,5 +357,104 @@ def test_a_store_with_atmosphere_columns_carries_them_into_visits(store):
         rp = np.searchsorted(run.ratchets["ratchet"], vis["ratchet"])
         for k in am.ATM_KEYS:
             np.testing.assert_array_equal(vis[k], np.asarray(run.ratchets[k])[rp])
-        out = run.inject(vis, _const(17.0), rng=np.random.default_rng(2), sed=4000.0)
+        out = run.inject(vis, _const(17.0), rng=np.random.default_rng(2), sed=4000.0, sed_band="beta")
         assert "color_term" in out.colnames and np.all(np.isfinite(out["color_term"]))
+
+
+# ------------------------------------------------------------------ inject with a time-varying spectrum
+AB0 = 10 ** (-0.4 * 48.60)  # f_nu of a 0-mag AB source (erg s^-1 cm^-2 Hz^-1)
+
+
+def _fast_visits():
+    """Return visits whose first four rows are fast slots (sixty 1-s frames)."""
+    v = _visits()
+    v["n_frames"][:4] = 60
+    v["exptime_s"][:4] = 1.0
+    return v
+
+
+def test_a_spectrum_constant_in_time_matches_the_sed_path():
+    """A fixed spectrum through spectrum= gives the electrons and colour term of sed= with its own normalisation."""
+    vis = _visits()
+    bb = am.blackbody_fnu(4500.0)
+    scale = 1e-27 / bb(500.0)
+
+    def spectrum(lam, mjd):
+        return np.tile(scale * bb(lam), (len(mjd), 1))
+
+    a = inject(vis, None, ZP, rng=np.random.default_rng(5), spectrum=spectrum)
+    m_beta = am.natural_mags(lambda lam: scale * bb(lam))["beta"]
+    b = inject(vis, _const(m_beta), ZP, rng=np.random.default_rng(5), sed=4500.0, sed_band="beta")
+    for k in ("mag_true", "color_term", "flux_true_e", "flux_obs_e", "mag_obs"):
+        np.testing.assert_allclose(np.asarray(a[k]), np.asarray(b[k]), rtol=1e-7, atol=1e-7)
+
+
+def test_a_flat_zero_mag_spectrum_is_zero_mag_with_no_colour_term():
+    """f_nu = 3631 Jy (AB 0) gives mag_true 0, colour term 0 and the electrons of a 0-mag model."""
+    vis = _visits()
+    out = inject(vis, None, ZP, rng=np.random.default_rng(5), spectrum=lambda lam, t: np.full((len(t), len(lam)), AB0))
+    ref = inject(vis, _const(0.0), ZP, rng=np.random.default_rng(5))
+    np.testing.assert_allclose(out["mag_true"], 0.0, atol=1e-9)
+    np.testing.assert_allclose(out["color_term"], 0.0, atol=1e-9)
+    np.testing.assert_allclose(out["flux_true_e"], ref["flux_true_e"], rtol=1e-9)
+
+
+@pytest.mark.parametrize("cadence", ["slot", "native"])
+def test_a_time_varying_spectrum_is_evaluated_at_each_rows_mean_frame_time(cadence):
+    """A flat spectrum brightening linearly in time: each row's magnitude is the spectrum at its mean frame time."""
+    vis = _fast_visits()
+    t0 = float(vis["mjd"][0])
+
+    def spectrum(lam, mjd):
+        amp = 1.0 + 100.0 * (np.asarray(mjd) - t0)
+        return AB0 * 10 ** (-0.4 * 18.0) * amp[:, None] * np.ones(len(lam))
+
+    out = inject(vis, None, ZP, rng=np.random.default_rng(5), spectrum=spectrum, cadence=cadence)
+    t = np.asarray(vis["mjd"]) + 0.5 * (np.asarray(vis["n_frames"]) - 1) * np.asarray(vis["exptime_s"]) / 86400.0
+    expect = 18.0 - 2.5 * np.log10(1.0 + 100.0 * (t - t0))
+    if cadence == "native":
+        expect = np.repeat(expect, np.asarray(vis["n_frames"]))
+    np.testing.assert_allclose(out["mag_true"], expect, atol=1e-9)
+    assert len(out) == int(np.sum(vis["n_frames"])) if cadence == "native" else len(out) == len(vis)
+
+
+def test_rows_where_the_source_has_no_flux_get_no_electrons():
+    """Before a transient starts (zero flux) the true flux is 0, the magnitude infinite and the colour term 0."""
+    vis = _visits()
+    t1 = float(vis["mjd"][10])
+
+    def spectrum(lam, mjd):
+        return np.where(np.asarray(mjd)[:, None] >= t1, AB0 * 1e-7, 0.0) * np.ones(len(lam))
+
+    out = inject(vis, None, ZP, rng=np.random.default_rng(5), spectrum=spectrum)
+    early = np.asarray(vis["mjd"]) < t1
+    assert np.all(np.asarray(out["flux_true_e"])[early] == 0) and np.all(np.isinf(np.asarray(out["mag_true"])[early]))
+    assert np.all(np.asarray(out["color_term"])[early] == 0)
+    np.testing.assert_allclose(np.asarray(out["mag_true"])[~early], 17.5, atol=1e-9)
+
+
+def test_inject_refuses_a_bad_spectrum():
+    """A model or sed with spectrum, a spectrum of the wrong shape, or a negative one, is refused."""
+    vis = _visits()
+    good = lambda lam, t: np.full((len(t), len(lam)), AB0)  # noqa: E731
+    with pytest.raises(ValueError, match="give no model"):
+        inject(vis, _const(17.0), ZP, rng=np.random.default_rng(5), spectrum=good)
+    with pytest.raises(ValueError, match="shape"):
+        inject(vis, None, ZP, rng=np.random.default_rng(5), spectrum=lambda lam, t: np.ones(len(lam)))
+    with pytest.raises(ValueError, match="non-negative"):
+        inject(vis, None, ZP, rng=np.random.default_rng(5), spectrum=lambda lam, t: -good(lam, t))
+
+
+def test_sncosmo_spectrum_converts_f_lambda_to_f_nu():
+    """An sncosmo source with the f_lambda of a flat 0-mag AB spectrum injects at mag_true 0."""
+    sncosmo = pytest.importorskip("sncosmo")
+    from argus_sim.lightcurve.photometry import sncosmo_spectrum
+
+    phase = np.linspace(-50.0, 50.0, 11)
+    wave = np.linspace(2000.0, 12000.0, 501)
+    flam = np.tile(AB0 * 2.99792458e18 / wave**2, (len(phase), 1))
+    model = sncosmo.Model(sncosmo.TimeSeriesSource(phase, wave, flam, zero_before=True))
+    vis = _visits()
+    model.set(t0=float(vis["mjd"][0]))
+    out = inject(vis, None, ZP, rng=np.random.default_rng(5), spectrum=sncosmo_spectrum(model))
+    np.testing.assert_allclose(out["mag_true"], 0.0, atol=2e-3)

@@ -157,13 +157,17 @@ class SurveyRun:
         """``photometry.limit_mag`` with this run's zero points."""
         return photometry.limit_mag(vis, self.zeropoints, **kw)
 
-    def inject(self, vis, model, *, rng, sed=None, **kw):
+    def inject(self, vis, model=None, *, rng, sed=None, sed_band=None, **kw):
         """``photometry.inject`` with this run's zero points.
 
-        ``sed`` (a callable f_nu(lambda_nm) or a blackbody temperature in K) applies the source's atmospheric colour
-        term per visit when the store carries the per-ratchet atmosphere (runs with observatory.atm_variation).
+        ``spectrum=`` (no model) injects a source whose spectrum changes in time, e.g.
+        ``spectrum=photometry.sncosmo_spectrum(sncosmo_model)``.
+
+        ``sed`` (a callable f_nu(lambda_nm) or a blackbody temperature in K) with ``sed_band`` gives the source's
+        colours from its spectrum, the model setting its magnitude in ``sed_band``, and applies its atmospheric
+        colour term per visit (at the per-ratchet atmosphere when the store carries it, else the default state).
         """
-        return photometry.inject(vis, model, self.zeropoints, rng=rng, sed=sed, **kw)
+        return photometry.inject(vis, model, self.zeropoints, rng=rng, sed=sed, sed_band=sed_band, **kw)
 
     # ------------------------------------------------------------------ summaries
     def nights(self) -> tbl.Table:
