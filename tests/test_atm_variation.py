@@ -198,7 +198,7 @@ def test_inject_with_an_sed_scales_the_source_by_its_colour_term():
     np.testing.assert_allclose(color_term(vis, am.blackbody_fnu(3500.0)), ct)
 
 
-@pytest.mark.parametrize(("band", "expected", "tol"), [("beta", 40.8, 1.0), ("rho", 10.1, 1.2)])
+@pytest.mark.parametrize(("band", "expected", "tol"), [("beta", 33.9, 1.0), ("rho", 10.6, 1.2)])
 def test_hot_minus_cool_colour_term_per_airmass(band, expected, tol):
     """10,000 K minus 3,500 K blackbody, per unit airmass from X = 1 to 2 at the default state (mmag)."""
     vis = _visits()

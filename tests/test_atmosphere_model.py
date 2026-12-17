@@ -94,6 +94,8 @@ def test_band_extinction_matches_build_transmission(reference, model, x):
 def test_band_extinction_matches_pipeline_eta():
     """Against ArgusSim's own eta(X) table (shipped file through SystemThroughput), beer mode is within 0.5 mmag.
 
+    The pipeline applies the optics as a band-averaged constant, so the comparison drops the optics curve.
+
     The pipeline interpolates the zenith T onto the throughput grid and then raises it to X; this module raises to X
     on the 0.1 nm component grid and then interpolates.  Across the O2 B band and the 690-700 nm H2O lines in rho
     the two orders differ by 0.15 mmag at X = 1.5 and 0.34 mmag at X = 2 (beta < 0.001 mmag).
@@ -103,7 +105,7 @@ def test_band_extinction_matches_pipeline_eta():
 
     tp = SystemThroughput(filters={"beta": True, "rho": True})
     bp = build_band_params(["beta", "rho"], tp, ABPhot(tp, collecting_area=1.0 * u.cm**2))
-    m = band_model(tp)
+    m = band_model(tp, optics=False)
     for x in AIRMASSES:
         e = band_extinction(AtmosphereParams(), x, model=m, h2o_scaling="beer")
         for b in ("beta", "rho"):
@@ -127,12 +129,12 @@ def test_broadcasting():
 
 # Sensitivities at X = 1.3 (mmag): (beta, rho) for each change of the default state
 SENSITIVITIES = {
-    "aerosol x0.5": (dict(tau_a500=0.5 * DEFAULT_TAU_A500), (-52.0, -26.0)),
-    "aerosol x2": (dict(tau_a500=2.0 * DEFAULT_TAU_A500), (104.0, 53.0)),
-    "pwv 15 mm": (dict(pwv_mm=15.0), (None, 12.8)),
-    "pwv 2 mm": (dict(pwv_mm=2.0), (None, -4.9)),
-    "ozone +50 DU": (dict(ozone_du=350.0), (1.0, 4.9)),
-    "ozone -50 DU": (dict(ozone_du=250.0), (-1.0, -4.9)),
+    "aerosol x0.5": (dict(tau_a500=0.5 * DEFAULT_TAU_A500), (-50.9, -26.6)),
+    "aerosol x2": (dict(tau_a500=2.0 * DEFAULT_TAU_A500), (101.5, 53.1)),
+    "pwv 15 mm": (dict(pwv_mm=15.0), (None, 11.5)),
+    "pwv 2 mm": (dict(pwv_mm=2.0), (None, -4.5)),
+    "ozone +50 DU": (dict(ozone_du=350.0), (1.1, 5.0)),
+    "ozone -50 DU": (dict(ozone_du=250.0), (-1.1, -5.1)),
 }
 
 
@@ -152,7 +154,7 @@ def test_sensitivities(name):
 
 
 def test_colour_term():
-    """Extinction slope (X 1 to 2) of a 10,000 K minus a 3,500 K blackbody: +40.8 (beta), +10.1 (rho) mmag/airmass."""
+    """Extinction slope (X 1 to 2) of a 10,000 K minus a 3,500 K blackbody: +33.9 (beta), +10.6 (rho) mmag/airmass."""
     p = AtmosphereParams()
 
     def slope(temp):
@@ -161,8 +163,8 @@ def test_colour_term():
         return {b: e2[b] - e1[b] for b in e1}
 
     hot, cool = slope(10000.0), slope(3500.0)
-    assert 1e3 * (hot["beta"] - cool["beta"]) == pytest.approx(40.8, rel=0.10)
-    assert 1e3 * (hot["rho"] - cool["rho"]) == pytest.approx(10.1, rel=0.10)
+    assert 1e3 * (hot["beta"] - cool["beta"]) == pytest.approx(33.9, rel=0.10)
+    assert 1e3 * (hot["rho"] - cool["rho"]) == pytest.approx(10.6, rel=0.10)
 
 
 def test_sed_array_equals_callable(model):

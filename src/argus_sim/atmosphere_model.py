@@ -24,11 +24,14 @@ Once jax has run in a process, do not fork it afterwards (the survey's multiproc
 can deadlock the child.  Use jax in a separate or spawned process, as tests/test_atmosphere_model.py does.
 
 ``band_extinction`` gives the band magnitude offset -2.5 log10(eta(theta, X) / eta(X=0)), with eta the photon-rate
-signal efficiency ArgusSim tabulates in :func:`argus_sim.spectral_sky.build_band_params`:
+signal efficiency
 
-    eta(X) = int R(nu) QE(nu) T(nu; theta, X) f_nu(nu) dnu / nu  /  int R(nu) QE(nu) f_nu(nu) dnu / nu
+    eta(X) = int R(nu) QE(nu) O(nu) T(nu; theta, X) f_nu(nu) dnu / nu  /  int R(nu) QE(nu) O(nu) f_nu(nu) dnu / nu
 
-(the band-averaged optics efficiency cancels), for a flat-f_nu (AB) source by default or a given SED.
+for a flat-f_nu (AB) source by default or a given SED, with O the optics transmission curve.
+:func:`argus_sim.spectral_sky.build_band_params` tabulates the same eta with O replaced by a band-averaged constant
+(``band_model(optics=False)``), which overstates the flat-source beta extinction by 11 mmag at X = 2 relative to
+X = 1.15 (rho: 1 mmag).
 
 Per-ratchet variation (``observatory.atm_variation``, off by default): :func:`climatology_by_ratchet` draws a state per
 ratchet, :func:`dmag_table` gives its flat-f_nu extinction change from the default state on :data:`ATM_AIRMASS_GRID`,
@@ -137,15 +140,19 @@ class BandModel(NamedTuple):
     nu: np.ndarray  # throughput frequency grid (Hz, ascending)
     i0: np.ndarray  # interpolation indices/weights from the component grid onto nu
     w1: np.ndarray
-    weights: dict  # band -> R QE / nu on nu (the optics efficiency cancels in the ratio)
+    weights: dict  # band -> R QE T_optics / nu on nu (T_optics = 1 if built with optics=False)
 
 
-def band_model(throughput=None, components: dict | None = None, bands=("beta", "rho")) -> BandModel:
+def band_model(
+    throughput=None, components: dict | None = None, bands=("beta", "rho"), optics: bool = True
+) -> BandModel:
     """Precompute the band weights and the component-to-throughput-grid interpolation.
 
     ``throughput`` is a :class:`argus_sim.throughput.SystemThroughput` (default: a new one with ``bands``).  The
     transmission is linearly interpolated in wavelength onto the throughput grid, as SystemThroughput interpolates
-    the zenith profile file.
+    the zenith profile file.  The band weights are filter x QE x the optics transmission curve, the full system
+    response; ``optics=False`` drops the optics curve, as ``build_band_params`` does (it applies the optics as one
+    band-averaged constant, which cancels in its ratios).
     """
     if throughput is None:
         from .throughput import SystemThroughput
@@ -159,7 +166,9 @@ def band_model(throughput=None, components: dict | None = None, bands=("beta", "
     lam_nu = lam_tp[::-1]  # wavelength at each nu sample
     i0 = np.clip(np.searchsorted(grid, lam_nu) - 1, 0, grid.size - 2)
     w1 = np.clip((lam_nu - grid[i0]) / (grid[i0 + 1] - grid[i0]), 0.0, 1.0)
-    weights = {b: np.asarray(throughput.filt_freq[b], np.float64) * qe / nu for b in bands}
+    # The frequency grid is the wavelength grid reversed
+    t_opt = np.asarray(throughput.optics_wav, np.float64)[::-1] if optics else 1.0
+    weights = {b: np.asarray(throughput.filt_freq[b], np.float64) * qe * t_opt / nu for b in bands}
     return BandModel(pk, nu, i0, w1, weights)
 
 
