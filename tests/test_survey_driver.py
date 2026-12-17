@@ -401,6 +401,10 @@ def test_gpu_pool_key_renamed_and_old_shard_summaries_still_merge(tmp_path, monk
     ss0.pop("gpu_pool_bytes_at_exit")
     ss0["gpu_pool_peak_bytes"] = 123  # a shard written before the rename
     (s0 / "span_summary.json").write_text(json.dumps(ss0))
+    # The merge keeps the largest pool size of any shard; on a CUDA host s1 records its real pool, so pin it to 0.
+    ss1 = json.loads((s1 / "span_summary.json").read_text())
+    ss1["gpu_pool_bytes_at_exit"] = 0
+    (s1 / "span_summary.json").write_text(json.dumps(ss1))
     s = drv.merge([str(s0), str(s1), "--outdir", str(tmp_path / "m"), "--no-record-stats"])
     assert s["gpu_pool_bytes_at_exit"] == 123
 
