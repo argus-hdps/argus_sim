@@ -58,3 +58,24 @@ def test_canonical_band():
     assert canonical_band("g") == "beta"
     assert canonical_band(np.str_("g")) == "beta"
     assert canonical_band("beta") == "beta" and canonical_band("rho") == "rho"
+
+
+def test_optics_curve_bounded(tp):
+    """The optics transmission is a fraction at every wavelength."""
+    assert np.all(tp.optics_wav >= 0) and np.all(tp.optics_wav <= 1)
+
+
+def test_response_is_the_product_of_the_components(tp):
+    """response() is filter x QE x atmosphere^X x optics, and rejects the atmosphere as a band."""
+    r = tp.response("beta", airmass=2.0)
+    atm = np.asarray(tp.filt_wav.atmosphere)
+    np.testing.assert_allclose(r, np.asarray(tp.filt_wav.beta) * np.asarray(tp.qe_wav) * atm**2 * tp.optics_wav)
+    assert np.all(r <= np.asarray(tp.filt_wav.beta))
+    with pytest.raises(ValueError):
+        tp.response("atmosphere")
+
+
+def test_optics_curve_scales_with_throughput_loss():
+    """throughput_loss scales the optics curve."""
+    a, b = SystemThroughput(throughput_loss=1.0), SystemThroughput(throughput_loss=0.5)
+    np.testing.assert_allclose(b.optics_wav, 0.5 * a.optics_wav)

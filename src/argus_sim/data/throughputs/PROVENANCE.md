@@ -9,6 +9,15 @@ are converted to nm at load time in `throughput.py` or `spectral_sky.py`.
 |------|-------------|-------|--------|
 | `imx455_qe.csv` | Sony IMX455 quantum efficiency | nm, fraction 0–1 | Digitized from Sony IMX455 datasheet |
 
+## Optics
+
+| File | Description | Units | Source |
+|------|-------------|-------|--------|
+| `optics_throughput.csv` | Total transmission of the PlaneWave DR-280 optics: corrector, sensor window and both mirror reflections | nm, fraction 0–1 | Combined from manufacturer glass transmission data and PlaneWave mirror reflectivity |
+
+The survey uses its band averages (`throughput.OPTICS_EFFICIENCY`, weighted by the filter x QE x atmosphere photon
+rate at airmass 1.15); the curve sets the colour dependence of `SystemThroughput.response`.
+
 ## Atmosphere
 
 | File | Description | Units | Source |
