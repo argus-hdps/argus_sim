@@ -271,6 +271,11 @@ class ABPhot:
         non-zero filter support; ``allow_partial=True`` treats uncovered
         wavelengths as zero flux. The filter-only photon rate is calibrated
         with the same AB zero point as :meth:`mag_from_photons`.
+
+        This is a filter-only magnitude, not the natural-system magnitude that the light-curve zero points and
+        ``inject`` use (filter x QE x optics curve): filter-only minus natural magnitude, for a 10,000 K minus a
+        3,500 K blackbody, is -0.18 mag in beta and +0.19 mag in rho.  Use :func:`argus_sim.atmosphere_model.natural_mags`, or give
+        ``inject`` the SED (``sed=``, ``sed_band=``), for light curves.
         """
         photons = self.photons_from_sed(band_name, wavelength, flux_density, allow_partial=allow_partial)
         return self.mag_from_photons(band_name, photons)
@@ -284,13 +289,19 @@ class ABPhot:
         airmass: float = 1.0,
         transparency: float = 1.0,
         allow_partial: bool = False,
+        optics_curve: bool = True,
     ) -> u.Quantity[u.electron / u.second]:
         """Calculate the detected electron rate from an arbitrary SED.
 
         The SED is integrated through the requested filter and the complete
-        Argus response: optics throughput, detector QE, and atmospheric
-        transmission raised to ``airmass``. ``transparency`` is an additional
-        grey attenuation factor, matching the survey simulator's cloud model.
+        Argus response: the optics transmission curve, detector QE, and
+        atmospheric transmission raised to ``airmass`` (the response of
+        :func:`argus_sim.atmosphere_model.natural_mags` and of ``inject``'s
+        colours). ``transparency`` is an additional grey attenuation factor,
+        matching the survey simulator's cloud model; the survey's throughput
+        uses the same response. ``optics_curve=False`` uses the band-averaged
+        optics efficiency instead (``OPTICS_EFFICIENCY``); the two agree for
+        a flat-f_nu source at airmass 1.15, where the averages are defined.
 
         Unlike the pre-tabulated AB-source signal throughput used by the survey
         depth calculation, this method keeps the source SED inside the
@@ -314,6 +325,9 @@ class ABPhot:
         allow_partial : bool, optional
             Allow the SED to cover only part of the filter band. Uncovered
             wavelengths are treated as zero flux. Default is False.
+        optics_curve : bool, optional
+            Use the optics transmission curve (default) rather than the
+            band-averaged optics efficiency.
 
         Returns
         -------
@@ -331,7 +345,7 @@ class ABPhot:
         photon_energy_erg = (c.h * c.c / self.tp.wav).to_value(u.erg)
         response = (
             np.asarray(self.tp.filt_wav[band_name], dtype=float)
-            * float(self.tp.optics[band_name])
+            * (np.asarray(self.tp.optics_wav, dtype=float) if optics_curve else float(self.tp.optics[band_name]))
             * np.asarray(self.tp.qe_wav, dtype=float)
             * np.asarray(self.tp.filt_wav.atmosphere, dtype=float) ** float(airmass)
             * float(transparency)

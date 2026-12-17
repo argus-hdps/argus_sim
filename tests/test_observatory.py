@@ -64,12 +64,12 @@ def test_sky_brightness_consistent_with_spectral_sky(obs, throughput, ab, band):
     )
 
     # The band's own AB zero point, integrated independently on the frequency grid: electrons of a flat
-    # f_nu = 3631 Jy source through the same optics x filter x QE response the sky electrons use.
+    # f_nu = 3631 Jy source through the same optics curve x filter x QE response the sky electrons use.
     import astropy.constants as const
     import scipy.integrate as sint
 
     nu = throughput.freq.to_value(u.Hz)
-    resp = np.flip(throughput.optics[band] * throughput.filt_wav[band] * throughput.qe_wav)
+    resp = np.flip(np.asarray(throughput.optics_wav) * throughput.filt_wav[band] * throughput.qe_wav)
     zp_e = (
         ab.zp_ergs.value
         * ab.collecting_area.to_value(u.cm**2)

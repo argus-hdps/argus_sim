@@ -79,6 +79,19 @@ lc = run.inject(vis, from_mulens(event, baseline={"beta": 17.8, "rho": 17.1}, so
 it in each band, reads epochs as full HJD (taking the position from the visits), and averages the flux over each
 exposure. It needs `pip install ".[mulens]"`.
 
+A run made with `atm_variation = true` in the `[observatory]` section of the configuration (off by default) draws the
+aerosol, water vapour and ozone of every ratchet from a simple climatology (`argus_sim.atmosphere_model`), scales the
+throughput by it, and records it in the visit store as `atm_*` columns.
+
+For a source of known spectrum, `run.inject(vis, model, rng=rng, sed=4000.0, sed_band="beta")` (a blackbody
+temperature, or a callable f_nu(wavelength_nm)) evaluates the model only in `sed_band` and gives the other bands the
+spectrum's colours through the full system response (filter, detector QE and the optics curve). It also applies the
+source's atmospheric colour term per visit: the difference between its extinction and that of the flat-f_nu source the
+zero points assume, at the visit's `atm_*` state, or at the default state for a store without them. Without `sed`, the
+model gives the magnitude in every band, in the natural system (AB through filter x QE x optics), and the source is
+treated as flat in f_nu through the atmosphere: for a 3,500 K star that drops a colour term of -40 mmag in beta at
+airmass 1 and -77 mmag at airmass 2.
+
 
 ## Tutorials
 

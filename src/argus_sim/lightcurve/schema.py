@@ -245,6 +245,40 @@ RATCHETS = [
     *_rot_columns("rotation_mid", "at mjd_mid, with tracking angle 0 (for airmass)"),
     *_xyz("moon", "the Moon's topocentric unit vector at mid-ratchet"),
 ]
+# Optional ratchet columns, present only in stores of runs made with observatory.atm_variation (the per-ratchet
+# chromatic atmosphere; argus_sim.atmosphere_model).  Stores of other runs have none of them.
+ATM_OPTIONAL = "optional, only in stores of runs with observatory.atm_variation: "
+ATM_RATCHETS = [
+    Column("atm_pressure_hpa", pa.float64(), "hPa", "phys.pressure", ATM_OPTIONAL + "surface pressure of the ratchet"),
+    Column("atm_ozone_du", pa.float64(), "", "", ATM_OPTIONAL + "ozone column of the ratchet, in Dobson units"),
+    Column(
+        "atm_tau_a500",
+        pa.float64(),
+        "",
+        "phys.absorption.opticalDepth",
+        ATM_OPTIONAL + "aerosol optical depth at 500 nm",
+    ),
+    Column("atm_alpha", pa.float64(), "", "", ATM_OPTIONAL + "aerosol Angstrom exponent"),
+    Column("atm_pwv_mm", pa.float64(), "mm", "", ATM_OPTIONAL + "precipitable water vapour"),
+]
+ATM_DMAG_PREFIX = "atm_dmag_"
+_ATM_DMAG_DOC = (
+    ATM_OPTIONAL + "one column per band (atm_dmag_<band>, index.json bands order): extinction of a flat-f_nu source "
+    "at the ratchet's atmosphere minus that at index.json atmosphere_variation default_state, in mag, on the "
+    "airmass grid index.json throughput_table atm_airmass; the band's throughput is scaled by 10^(-0.4 dmag(X)), "
+    "dmag interpolated linearly in airmass"
+)
+
+
+def atm_dmag_columns(bands: list[str] | None = None, n_airmass: int | None = None) -> list[Column]:
+    """Return the atm_dmag_<band> column definitions for a store with ``bands`` and ``n_airmass`` grid points.
+
+    Without ``bands`` it returns the one placeholder column atm_dmag_<band>, for schema.json of a store without them.
+    """
+    t = pa.list_(pa.float64(), n_airmass or 1)
+    return [Column(ATM_DMAG_PREFIX + b, t, "mag", "", _ATM_DMAG_DOC) for b in (bands or ["<band>"])]
+
+
 _OTA_RECORDED_DOC = (
     "one flag per layout.parquet row, in row order: the camera has at least one pair row in the ratchet (false for "
     "a camera down, or with nothing to record)"
@@ -331,6 +365,10 @@ INDEX_KEYS = {
     "depth_convention": "what the depth includes (throughput, transparency, relative illumination, PSF, downtime)",
     "seeing": "the run's seeing model",
     "camera_downtime": "the run's per-ratchet camera downtime model",
+    "atmosphere_variation": (
+        "optional, for runs with observatory.atm_variation: the per-ratchet chromatic-atmosphere climatology, its "
+        "default_state and the airmass grid of ratchets.parquet atm_dmag"
+    ),
     "span": "per band and for 'comb': whole-run depth and exposure-count quantiles over the minipixes",
     "quantisation": "sigma_bkg_e log quantisation: value = exp(ln_min + code * ln_step)",
     "recomputed": (
@@ -339,7 +377,8 @@ INDEX_KEYS = {
     ),
     "throughput_table": (
         "signal throughput: per band, log throughput on an airmass grid (optics x QE x atmosphere^X under the "
-        "filter), times transparency and the relative illumination at the field angle"
+        "filter), times transparency and the relative illumination at the field angle; for runs with "
+        "observatory.atm_variation also times 10^(-0.4 dmag(X)) from ratchets.parquet atm_dmag on the grid atm_airmass"
     ),
     "layout": "ring layout name, file and sha256, and band table",
     "moon_mask": "Moon mask: minimum separation (deg) and where the Moon vectors are",
@@ -437,7 +476,10 @@ def columns(kind: str) -> list[Column]:
 
 def column(kind: str, name: str) -> Column | None:
     """Return the definition of column ``name`` of a file kind, or None."""
-    for col in FILES[kind]:
+    optional = [*ATM_RATCHETS] if kind == "ratchets" else []
+    if kind == "ratchets" and name.startswith(ATM_DMAG_PREFIX):
+        optional += atm_dmag_columns([name[len(ATM_DMAG_PREFIX) :]])
+    for col in [*FILES[kind], *optional]:
         if col.name == name:
             return col
     return None
@@ -446,7 +488,11 @@ def column(kind: str, name: str) -> Column | None:
 def _numpy_like(t: pa.DataType):
     """Return an empty numpy array standing in for Arrow type t, for astropy's metadata header."""
     if pa.types.is_fixed_size_list(t):
-        return np.zeros((0, t.list_size), t.value_type.to_pandas_dtype())
+        shape, leaf = [0], t
+        while pa.types.is_fixed_size_list(leaf):
+            shape.append(leaf.list_size)
+            leaf = leaf.value_type
+        return np.zeros(shape, leaf.to_pandas_dtype())
     if pa.types.is_string(t) or pa.types.is_large_string(t):
         return np.zeros(0, "U1")
     return np.zeros(0, t.to_pandas_dtype())
@@ -474,13 +520,21 @@ def field(col: Column, type_: pa.DataType | None = None) -> pa.Field:
     return pa.field(col.name, type_ or col.type, metadata=md)
 
 
-def schema(kind: str, extra: dict[str, pa.DataType] | None = None, n_ota: int | None = None) -> pa.Schema:
+def schema(
+    kind: str,
+    extra: dict[str, pa.DataType] | None = None,
+    n_ota: int | None = None,
+    atm: tuple[list[str], int] | None = None,
+) -> pa.Schema:
     """Return the Arrow schema of a file kind, with field and file metadata.
 
     ``extra`` appends columns not in the definitions (name -> type), with empty metadata. ``n_ota`` sets the list
-    size of ratchets ota_recorded (appended last).
+    size of ratchets ota_recorded (appended last). ``atm`` (bands, n_airmass) adds the optional chromatic-atmosphere
+    ratchet columns (:data:`ATM_RATCHETS` and one atm_dmag_<band> per band) before it.
     """
     fields = [field(c) for c in FILES[kind]]
+    if kind == "ratchets" and atm is not None:
+        fields += [field(c) for c in [*ATM_RATCHETS, *atm_dmag_columns(*atm)]]
     if kind == "ratchets" and n_ota is not None:
         fields.append(field(Column("ota_recorded", pa.list_(pa.bool_(), n_ota), "", "meta.code", _OTA_RECORDED_DOC)))
     for name, t in (extra or {}).items():
@@ -524,17 +578,27 @@ def field_metadata(f: pa.Field) -> dict:
 # ---------------------------------------------------------------------------------------------------------- schema.json
 def _type_name(t: pa.DataType) -> str:
     if pa.types.is_fixed_size_list(t):
-        return f"fixed_size_list<{t.value_type}>[{t.list_size}]"
+        return f"fixed_size_list<{_type_name(t.value_type)}>[{t.list_size}]"
     return str(t)
 
 
-def document(format_version: int, n_ota: int | None = None, nights_columns: list[str] | None = None) -> dict:
-    """Return the schema.json document."""
+def document(
+    format_version: int,
+    n_ota: int | None = None,
+    nights_columns: list[str] | None = None,
+    atm: tuple[list[str], int] | None = None,
+) -> dict:
+    """Return the schema.json document.
+
+    The optional chromatic-atmosphere ratchet columns are always listed (marked optional); ``atm`` (bands,
+    n_airmass) gives the atm_dmag_<band> columns of a store that has them.
+    """
     files = {}
     for kind in FILES:
         cols = list(FILES[kind])
         if kind == "ratchets":
             size = n_ota if n_ota is not None else "n_layout_rows"
+            cols += ATM_RATCHETS + atm_dmag_columns(*(atm or (None, None)))
             cols.append(Column("ota_recorded", pa.list_(pa.bool_(), n_ota or 1), "", "meta.code", _OTA_RECORDED_DOC))
         if kind == "nights" and nights_columns is not None:
             known = {c.name for c in cols}
@@ -546,6 +610,8 @@ def document(format_version: int, n_ota: int | None = None, nights_columns: list
             tn = _type_name(c.type)
             if kind == "ratchets" and c.name == "ota_recorded":
                 tn = f"fixed_size_list<bool>[{size}]"
+            if kind == "ratchets" and c.name.startswith(ATM_DMAG_PREFIX) and atm is None:
+                tn = "fixed_size_list<double>[n_airmass]"
             entries.append(
                 {
                     "name": c.name,
@@ -583,13 +649,17 @@ def document(format_version: int, n_ota: int | None = None, nights_columns: list
 
 
 def write(
-    index_dir: str, format_version: int, n_ota: int | None = None, nights_columns: list[str] | None = None
+    index_dir: str,
+    format_version: int,
+    n_ota: int | None = None,
+    nights_columns: list[str] | None = None,
+    atm: tuple[list[str], int] | None = None,
 ) -> str:
     """Write ``schema.json`` into the store directory and return its path."""
     path = os.path.join(index_dir, SCHEMA_FILE)
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
-        json.dump(document(format_version, n_ota, nights_columns), f, indent=1)
+        json.dump(document(format_version, n_ota, nights_columns, atm), f, indent=1)
         f.write("\n")
     os.replace(tmp, path)
     return path

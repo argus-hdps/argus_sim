@@ -128,7 +128,8 @@ def test_schema_json_covers_every_file_and_column(tmp_path):
         if kind == "nights":
             assert names == ["night", "band", "extra"]
         elif kind == "ratchets":
-            assert names == [c.name for c in sc.FILES[kind]] + ["ota_recorded"]
+            optional = [c.name for c in sc.ATM_RATCHETS] + ["atm_dmag_<band>"]
+            assert names == [c.name for c in sc.FILES[kind]] + optional + ["ota_recorded"]
             assert doc["files"][rel]["columns"][-1]["type"] == "fixed_size_list<bool>[1200]"
         else:
             assert names == [c.name for c in sc.FILES[kind]]
@@ -165,3 +166,55 @@ def test_tile_system_text_reproduces_the_tile_ids(seed):
     ref_tid, ref_local = sh.radec_to_composite_id(ra, dec)
     np.testing.assert_array_equal(tid, ref_tid)
     np.testing.assert_array_equal(local, ref_local)
+
+
+def test_ratchets_round_trip_with_the_chromatic_atmosphere(tmp_path):
+    rat, flags = _ratchets()
+    rng = np.random.default_rng(3)
+    n = len(rat["ratchet"])
+    for k in st.ATM_KEYS:
+        rat[k] = rng.normal(size=n)
+    rat[st.ATM_DMAG] = rng.normal(size=(n, 2, 30))
+    path = str(tmp_path / "ratchets.parquet")
+    with pytest.raises(ValueError, match="bands"):
+        st.write_ratchets(path, rat, n_ota=12)
+    st.write_ratchets(path, rat, n_ota=12, bands=["beta", "rho"])
+    back = st.read_ratchets(pq.read_table(path))
+    for k in (*st.RATCHET_KEYS, *st.ATM_KEYS, st.ATM_DMAG):
+        np.testing.assert_array_equal(back[k], rat[k])
+    np.testing.assert_array_equal(back["ota_recorded"], flags)
+    s = pq.read_schema(path)
+    dmag = ["atm_dmag_beta", "atm_dmag_rho"]
+    assert [n for n in s.names if n.startswith("atm_dmag")] == dmag
+    assert s.field("atm_dmag_rho").type == pa.list_(pa.float64(), 30)
+    assert s.names[-1] == "ota_recorded"
+    for name in (*st.ATM_KEYS, *dmag):
+        assert sc.field_metadata(s.field(name))["description"].startswith(sc.ATM_OPTIONAL)
+    from astropy.table import Table
+
+    t = Table.read(path)
+    assert t["atm_dmag_beta"].shape == (n, 30) and str(t["atm_dmag_beta"].unit) == "mag"
+    np.testing.assert_array_equal(t["atm_dmag_rho"], rat[st.ATM_DMAG][:, 1])
+
+
+def test_ratchets_without_the_chromatic_atmosphere_have_no_atm_columns(tmp_path):
+    rat, _ = _ratchets()
+    path = str(tmp_path / "ratchets.parquet")
+    st.write_ratchets(path, rat, n_ota=12)
+    names = pq.read_schema(path).names
+    assert not [n for n in names if n.startswith("atm_")]
+    assert st.ATM_DMAG not in st.read_ratchets(pq.read_table(path))
+
+
+def test_schema_json_lists_the_optional_atmosphere_columns(tmp_path):
+    doc = json.load(open(sc.write(str(tmp_path), st.FORMAT_VERSION, n_ota=12)))
+    cols = {c["name"]: c for c in doc["files"]["ratchets.parquet"]["columns"]}
+    for name in (*st.ATM_KEYS, "atm_dmag_<band>"):
+        assert cols[name]["description"].startswith(sc.ATM_OPTIONAL)
+    assert cols["atm_dmag_<band>"]["type"] == "fixed_size_list<double>[n_airmass]"
+    doc = json.load(open(sc.write(str(tmp_path), st.FORMAT_VERSION, n_ota=12, atm=(["beta", "rho"], 30))))
+    cols = {c["name"]: c for c in doc["files"]["ratchets.parquet"]["columns"]}
+    assert "atm_dmag_<band>" not in cols
+    for name in ("atm_dmag_beta", "atm_dmag_rho"):
+        assert cols[name]["type"] == "fixed_size_list<double>[30]"
+    assert "atmosphere_variation" in doc["files"]["index.json"]["keys"]

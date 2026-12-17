@@ -45,7 +45,8 @@ def test_signal_throughput_is_the_exact_photon_rate_integral(survey, bp, band, a
     nu = tp.freq.value
     R = np.asarray(tp.filt_freq[band])
     qe = np.asarray(tp.qe_freq.value)
-    eta = sing.trapezoid(R * tp.optics[band] * qe * np.asarray(tp.filt_freq.atmosphere) ** airmass / nu, nu)
+    optics = np.asarray(tp.optics_wav)[::-1]  # the optics transmission curve on the (reversed) frequency grid
+    eta = sing.trapezoid(R * optics * qe * np.asarray(tp.filt_freq.atmosphere) ** airmass / nu, nu)
     eta /= sing.trapezoid(R / nu, nu)
     band_qe = float(bp[band]["band_qe"].value)
     np.testing.assert_allclose(float(signal_throughput(bp[band], airmass)) * band_qe, eta, rtol=2e-4)

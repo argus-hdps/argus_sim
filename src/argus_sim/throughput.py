@@ -12,6 +12,9 @@ import scipy.interpolate as sint
 
 from .utils import dotdict
 
+# Airmass of the atmosphere in SystemThroughput.response by default: the typical survey airmass, at which
+# OPTICS_EFFICIENCY is averaged.
+REFERENCE_AIRMASS = 1.15
 # The two Argus survey bands.  The other entries of OPTICS_EFFICIENCY (V, SQM) are reference bands for the sky model.
 SURVEY_BANDS = ("beta", "rho")
 # Band names written by older versions into survey runs and visit stores; readers translate them with canonical_band.
@@ -24,9 +27,10 @@ def canonical_band(name) -> str:
 
 
 # Efficiency of the telescope optics (the fraction of the light entering the aperture that the optics deliver to the
-# sensor), one band average per filter.  Each value is the optics transmission averaged over the filter x QE x
-# atmosphere photon-rate response of that filter at airmass 1.15, the typical survey airmass, with the weighting
-# build_band_params uses for the signal.
+# sensor), one band average per filter.  Each value is the optics transmission (optics_throughput.csv,
+# SystemThroughput.optics_wav) averaged over the filter x QE x atmosphere photon-rate response of that filter at
+# airmass 1.15, the typical survey airmass, with the weighting build_band_params uses for the signal.  They are
+# summaries: the survey (build_band_params, SpectralSky) integrates the curve itself.
 # Scaled by throughput_loss.
 OPTICS_EFFICIENCY: Dict[str, float] = {
     "beta": 0.785,
@@ -59,6 +63,8 @@ class SystemThroughput:
         The wavelength array.
     optics : dotdict
         Band-averaged optics efficiency per active filter (``OPTICS_EFFICIENCY`` x ``throughput_loss``).
+    optics_wav : numpy.ndarray
+        The optics transmission as a function of wavelength (``optics_throughput.csv`` x ``throughput_loss``).
     qe_wav : numpy.ndarray
         The quantum efficiency as a function of wavelength.
     filt_wav : dotdict
@@ -124,7 +130,6 @@ class SystemThroughput:
         def modtran_interp(x):
             return np.interp(np.asarray(x, float), atm_x, atm_y)
 
-
         # 300-1000 nm grid; the frequency grid runs the other way
         wavs = np.linspace(300, 1000, 10000) * u.nm
         freq = np.flip((c.c / wavs).to(u.Hertz))
@@ -155,6 +160,12 @@ class SystemThroughput:
         self.wav = wavs
         self.optics = dotdict({name: OPTICS_EFFICIENCY[name] * throughput_loss for name in filter_responses})
         self.qe_wav = qe_interp(wavs)
+        opt = asc.read(str(tp_dir / "optics_throughput.csv"))
+        opt.sort("wav_nm")
+        self.optics_wav = (
+            np.interp(wavs.value, np.asarray(opt["wav_nm"], float), np.asarray(opt["throughput"], float), 0.0, 0.0)
+            * throughput_loss
+        )
 
         self.filt_wav = dotdict({"atmosphere": modtran_interp(wavs), **filter_responses})
 
@@ -168,6 +179,23 @@ class SystemThroughput:
                 **filter_freqs,
             }
         )
+
+    def response(self, band: str, airmass: float = REFERENCE_AIRMASS) -> np.ndarray:
+        """Return the full-system photon response of ``band`` on :attr:`wav`: filter x QE x atmosphere^airmass x optics.
+
+        Electrons detected from a source are proportional to its photon flux weighted by this curve, so a band flux
+        computed with it carries the source's colour.  The survey's zero points use its flat-f_nu average instead:
+        a source with a spectrum that is not flat in f_nu gives a different number of electrons per filter-only AB
+        flux than a flat one: natural minus filter-only magnitude is -0.20 (beta) and +0.16 (rho) for a 3,500 K
+        blackbody and -0.26 and +0.29 at 2,500 K, but under 0.1 mag for hot sources (+0.06, -0.08 at 30,000 K).  The shape is
+        what matters; scale it as needed (a passband normalised to unit flat-f_nu response gives the AB flux whose
+        electrons the survey's zero point and throughput predict).
+        """
+        if band not in self.filt_wav or band == "atmosphere":
+            raise ValueError(f"Band {band!r} is not loaded; available: {sorted(self.optics)}")
+        atm = np.asarray(self.filt_wav["atmosphere"], np.float64)
+        qe = np.asarray(getattr(self.qe_wav, "value", self.qe_wav), np.float64)
+        return np.asarray(self.filt_wav[band], np.float64) * qe * atm**airmass * self.optics_wav
 
     @staticmethod
     def as_callable(x, y):

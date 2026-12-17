@@ -98,6 +98,24 @@ class Observatory:
     # Photometric (cloud-free) grey transparency, 1.0.  Not what Survey or ForwardMC draw: their per-ratchet
     # transparency is the cloud/cirrus model in forward_mc.DEFAULT_RATCHET_PRIORS.
     transparency: float = 1.0
+    # Chromatic atmosphere per ratchet (off by default: the survey then uses the fixed atmosphere_file profile times the
+    # grey transparency, as before).  On: every ratchet gets an atmospheric state (aerosol tau at 500 nm and Angstrom
+    # exponent, PWV, ozone; pressure fixed) from the climatology of atmosphere_model.climatology_by_ratchet, and its
+    # flat-f_nu throughput is scaled per band by the extinction change from the default state
+    # (atmosphere_model.dmag_table).  The states are recorded per ratchet (epoch records atm_*; visit store columns
+    # atm_*), and SurveyRun.inject(..., sed=..., sed_band=...) applies a source's colour term at them.  Draws come from per-night
+    # generators seeded by (seed, night) and the plan-wide ratchet seeds: shard-safe, and no other draw changes.
+    # Turn it on in the TOML file with  [observatory]  atm_variation = true.
+    atm_variation: bool = False
+    atm_tau_a500_dex: float = 0.3  # per-night lognormal scatter of tau_a500 about the default profile's (dex)
+    atm_tau_a500_jitter_dex: float = 0.05  # per-ratchet lognormal jitter of tau_a500 within a night (dex)
+    atm_alpha_sd: float = 0.3  # per-night normal scatter of the Angstrom exponent about the default's
+    atm_pwv_median_mm: float = 5.0  # median PWV (mm)
+    atm_pwv_dex: float = 0.2  # per-night lognormal scatter of PWV (dex)
+    atm_pwv_seasonal_dex: float = 0.0  # seasonal modulation amplitude of log10 PWV (dex), peaking on atm_pwv_peak_day
+    atm_pwv_peak_day: float = 200.0  # day of year of the PWV peak
+    atm_ozone_du: float = 300.0  # mean ozone column (DU)
+    atm_ozone_sd_du: float = 20.0  # per-night normal scatter of the ozone column (DU)
 
 
 @dataclasses.dataclass

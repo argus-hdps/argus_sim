@@ -175,7 +175,7 @@ def _init_worker(cradle, config=None, sharpness_tables=None):
 
 def _process_ratchet_mp(args):
     """Pool task: run one ratchet on this worker's Survey; returns (ratchet_num, result)."""
-    (ratchet_num, t, band_params, seeing_mean, seeing_std, hpx_to_keep, rng_seed, n_dark, grid_tab, solar) = args
+    (ratchet_num, t, band_params, seeing_mean, seeing_std, hpx_to_keep, rng_seed, n_dark, grid_tab, solar, *rest) = args
     result = _worker_survey._proc_ratchet(
         ratchet_num,
         t,
@@ -188,8 +188,42 @@ def _process_ratchet_mp(args):
         n_dark=n_dark,
         grid_tab=grid_tab,
         solar_activity=solar,
+        atm=rest[0] if rest else None,
     )
     return (ratchet_num, result)
+
+
+def atm_climatology_kwargs(cfg) -> dict:
+    """Keyword arguments of atmosphere_model.climatology_by_ratchet from the observatory.atm_* settings."""
+    o = cfg.observatory
+    return dict(
+        tau_a500_dex=o.atm_tau_a500_dex,
+        tau_a500_jitter_dex=o.atm_tau_a500_jitter_dex,
+        alpha_sd=o.atm_alpha_sd,
+        pwv_mm=o.atm_pwv_median_mm,
+        pwv_dex=o.atm_pwv_dex,
+        pwv_seasonal_dex=o.atm_pwv_seasonal_dex,
+        pwv_peak_day=o.atm_pwv_peak_day,
+        ozone_du=o.atm_ozone_du,
+        ozone_sd_du=o.atm_ozone_sd_du,
+    )
+
+
+def atm_variation_manifest(cfg) -> dict:
+    """Return the run manifest's record of the chromatic-atmosphere climatology (observatory.atm_variation)."""
+    from .atmosphere_model import ATM_AIRMASS_GRID, ATM_KEYS, AtmosphereParams
+
+    return {
+        "model": "argus_sim.atmosphere_model.climatology_by_ratchet",
+        "default_state": AtmosphereParams()._asdict(),
+        "climatology": atm_climatology_kwargs(cfg),
+        "records": list(ATM_KEYS) + ["atm_airmass", "atm_dmag"],
+        "throughput": (
+            "signal_tp x 10^(-0.4 interp(airmass, atm_airmass, atm_dmag[band])), atm_dmag the flat-f_nu extinction "
+            "at the ratchet's state minus that at default_state (atmosphere_model.dmag_table, h2o k-distribution)"
+        ),
+        "airmass_grid": ATM_AIRMASS_GRID.tolist(),
+    }
 
 
 def shard_ratchets(nights, k: int, n: int) -> np.ndarray:
@@ -309,23 +343,65 @@ class Survey:
         n_dark: int | None = None,
         grid_tab=None,
         solar_activity: float | None = None,
+        atm: dict | None = None,
     ):
         cfg = self._config
         if solar_activity is None:
             return self._proc_ratchet_inner(
-                ratchet_num, t, band_params, seeing_mean, seeing_std, hpx_to_keep, cradle, rng_seed, n_dark, grid_tab
+                ratchet_num,
+                t,
+                band_params,
+                seeing_mean,
+                seeing_std,
+                hpx_to_keep,
+                cradle,
+                rng_seed,
+                n_dark,
+                grid_tab,
+                atm,
             )
         saved = cfg.observatory.solar_activity
         cfg.observatory.solar_activity = float(solar_activity)
         try:
             return self._proc_ratchet_inner(
-                ratchet_num, t, band_params, seeing_mean, seeing_std, hpx_to_keep, cradle, rng_seed, n_dark, grid_tab
+                ratchet_num,
+                t,
+                band_params,
+                seeing_mean,
+                seeing_std,
+                hpx_to_keep,
+                cradle,
+                rng_seed,
+                n_dark,
+                grid_tab,
+                atm,
             )
         finally:
             cfg.observatory.solar_activity = saved
 
+    def atm_band_model(self):
+        """Return the atmosphere_model.BandModel of this survey's throughput and bands (built once)."""
+        if getattr(self, "_atm_band_model", None) is None:
+            from .atmosphere_model import band_model
+
+            self._atm_band_model = band_model(
+                self.throughputs, bands=tuple(sorted(set(self._config.filter_strategy.options)))
+            )
+        return self._atm_band_model
+
     def _proc_ratchet_inner(
-        self, ratchet_num, t, band_params, seeing_mean, seeing_std, hpx_to_keep, cradle, rng_seed, n_dark, grid_tab
+        self,
+        ratchet_num,
+        t,
+        band_params,
+        seeing_mean,
+        seeing_std,
+        hpx_to_keep,
+        cradle,
+        rng_seed,
+        n_dark,
+        grid_tab,
+        atm=None,
     ):
         from .forward_mc import DEFAULT_RATCHET_PRIORS, draw_atmosphere, transparency_prior
 
@@ -345,6 +421,14 @@ class Survey:
             rng, sm, ss, transparency_prior(DEFAULT_RATCHET_PRIORS), rho=SEEING_TRANSPARENCY_RHO
         )
         log.debug(f"Ratchet {ratchet_num} seeing: {seeing} asec, transparency {transparency}")
+        # Chromatic atmosphere (observatory.atm_variation): per band, the extinction of a flat-f_nu source at this
+        # ratchet's state minus that at the default state, on ATM_AIRMASS_GRID; the throughput is scaled by
+        # 10^(-0.4 dmag(X)).  No rng is drawn here, so every other draw is unchanged.
+        atm_dmag = None
+        if atm is not None:
+            from .atmosphere_model import ATM_AIRMASS_GRID, dmag_at, dmag_table, params_from_record
+
+            atm_dmag = dmag_table(params_from_record(atm), self.atm_band_model())
 
         # grid_tab given: the exact engine's covered tile centres (alt/az, filter), one row per (tile, band)
         cells = grid_tab is None
@@ -436,12 +520,16 @@ class Survey:
             airmass = pickering_airmass(alt_deg)
             airmass_all[sel] = airmass
             effective_tp = signal_throughput(bp, airmass) * transparency
+            if atm_dmag is not None:
+                effective_tp = effective_tp * 10.0 ** (-0.4 * dmag_at(ATM_AIRMASS_GRID, atm_dmag[band], airmass))
             signal_tp[sel] = effective_tp
             # One field position per band per ratchet for these rows (the MOC engine's model); the exact engine
             # re-evaluates the sharpness per covering pair at the pair's own field angle from bkg_e.
             fa = random_field_angle(self.psf, rng)
             field_angle[sel] = fa
-            band_seeing = seeing * seeing_wavelength_factor(bp["lambda_eff_nm"], cfg.observatory.seeing_ref_wavelength_nm)
+            band_seeing = seeing * seeing_wavelength_factor(
+                bp["lambda_eff_nm"], cfg.observatory.seeing_ref_wavelength_nm
+            )
             sharp = sharpness_at(tables[band], fa, seeing_at_airmass(band_seeing, airmass))
             bkg_e[sel] = (
                 cfg.telescope.readnoise**2
@@ -488,6 +576,9 @@ class Survey:
             base_tab["seeing_zenith"] = [seeing] * len(base_tab)
             base_tab["transparency"] = [transparency] * len(base_tab)
             base_tab["field_angle"] = field_angle
+            if atm is not None:
+                for key, v in atm.items():
+                    base_tab[key] = [float(v)] * len(base_tab)
             for key, arr in budget_arrays.items():
                 base_tab[key] = arr
 
@@ -534,6 +625,9 @@ class Survey:
             "transparency": float(transparency),
             "solar_activity": float(cfg.observatory.solar_activity),
         }
+        if atm is not None:
+            out["atm"] = {k: float(v) for k, v in atm.items()}
+            out["atm_dmag"] = atm_dmag
         if cells:  # the MOC engine sums whatever rows come back: drop the moon-masked ones here
             keep = ~masked
             for k in ("healpix", "noise", "source_shot", "signal_tp", "bkg_e", "airmass", "masked", "band"):
@@ -554,6 +648,7 @@ class Survey:
         band_zeropoints,
         solar=None,
         subset=None,
+        atm=None,
     ):
         """Exact coverage on the HDPS tanseg/minipix grid (tanseg_coverage) with the CPU photometry chain.
 
@@ -568,6 +663,7 @@ class Survey:
 
         import astropy.table as tbl
 
+        from .atmosphere_model import ATM_AIRMASS_GRID
         from .coverage_exact import Layout
         from .forward_mc import DEFAULT_RATCHET_PRIORS, transparency_prior
         from .skymap_shim import PANOPTES_COMMIT
@@ -730,6 +826,7 @@ class Survey:
                             int(n_dark[i]),
                             grid_tab,
                             float(solar[i]),
+                            None if atm is None else {k: float(v[i]) for k, v in atm.items()},
                         )
                     )
                 for i, res in pool.imap(_process_ratchet_mp, tasks):
@@ -874,6 +971,15 @@ class Survey:
                                     blur_minor=np.concatenate([pair_blur[0][1], pair_blur[1][1]]).astype(np.float32),
                                 )
                             ),
+                            **(
+                                {}
+                                if "atm" not in res
+                                else dict(
+                                    **res["atm"],
+                                    atm_airmass=ATM_AIRMASS_GRID,
+                                    atm_dmag=np.stack([res["atm_dmag"][b] for b in eng.bands]),
+                                )
+                            ),
                         ),
                     )
                 sample_gpu()
@@ -949,6 +1055,7 @@ class Survey:
                 **transparency_prior(DEFAULT_RATCHET_PRIORS).params,
             },
             "solar_activity_prior": cfg.survey.solar_activity_prior,
+            "atmosphere_variation": atm_variation_manifest(cfg) if atm is not None else None,
             "gpu_pool_fraction": cfg.survey.gpu_pool_fraction,
             "gpu_device_used_peak_bytes": int(gpu["peak_used"]),
             "gpu_device_total_bytes": gpu["total"],
@@ -1226,8 +1333,20 @@ class Survey:
                 seeing_mean = add_seeing(seeing_mean, enc)
         elif cfg.observatory.enclosure_seeing_path:
             raise ValueError("observatory.enclosure_seeing_path needs observatory.seeing_model = 'het'")
+        atm = None
+        if cfg.observatory.atm_variation:
+            from .atmosphere_model import climatology_by_ratchet
+
+            if os.path.basename(cfg.observatory.atmosphere_file) != "mcdonald_physical_atm.txt":
+                self.log.warning(
+                    "observatory.atm_variation scales the throughput by the change from the default state of the "
+                    f"physical McDonald profile, but atmosphere_file is {cfg.observatory.atmosphere_file!r}."
+                )
+            atm = climatology_by_ratchet(nights, ratchet_seeds, seed, **atm_climatology_kwargs(cfg))
         if cfg.observatory.seeing_model not in ("barker", "het"):
-            raise ValueError(f"observatory.seeing_model must be 'barker' or 'het', not {cfg.observatory.seeing_model!r}")
+            raise ValueError(
+                f"observatory.seeing_model must be 'barker' or 'het', not {cfg.observatory.seeing_model!r}"
+            )
         if cfg.survey.coverage == "exact":
             subset = None
             if shard is not None:
@@ -1252,6 +1371,7 @@ class Survey:
                 band_zeropoints,
                 solar=solar,
                 subset=subset,
+                atm=atm,
             )
         if shard is not None:
             raise ValueError("shards need survey.coverage = 'exact'")
@@ -1293,6 +1413,7 @@ class Survey:
                 int(n_dark[i]),
                 None,
                 float(solar[i]),
+                None if atm is None else {k: float(v[i]) for k, v in atm.items()},
             )
             for i, (ratchet_num, t) in enumerate(enumerate(ratchet_mid_list))
         ]
@@ -1316,4 +1437,6 @@ class Survey:
 
         manifest = accumulator.finalize()
         manifest["coverage"] = "moc"
+        if atm is not None:
+            manifest["atmosphere_variation"] = atm_variation_manifest(cfg)
         return manifest

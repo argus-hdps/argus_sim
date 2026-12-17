@@ -122,6 +122,171 @@ def _evaluate(model, mjd, band, rows) -> np.ndarray:
     return np.asarray(m, dtype=np.float64) * np.ones(len(mjd))
 
 
+ATM_COLUMNS = ("atm_pressure_hpa", "atm_ozone_du", "atm_tau_a500", "atm_alpha", "atm_pwv_mm")
+
+
+def _sed_fnu(sed):
+    """Return ``sed`` as a callable f_nu(lambda_nm): a callable as it is, a number as a blackbody temperature (K)."""
+    from ..atmosphere_model import blackbody_fnu
+
+    if callable(sed):
+        return sed
+    if isinstance(sed, (bool, np.bool_)) or not np.isscalar(sed):
+        raise TypeError(f"sed must be a callable f_nu(lambda_nm) or a blackbody temperature in K, not {sed!r}")
+    return blackbody_fnu(float(sed))
+
+
+def _check_sed(f) -> None:
+    """Refuse an SED that is not finite and non-negative on the band model's grid, or is zero in a band."""
+    from ..atmosphere_model import _default_band_model, _sed_on_grid
+
+    m = _default_band_model()
+    v = np.asarray(_sed_on_grid(f, m, np), np.float64) * np.ones(len(m.nu))
+    if not np.all(np.isfinite(v)) or np.any(v < 0):
+        raise ValueError("sed must be finite and non-negative from 300 to 1100 nm (the throughput grid)")
+    for b, w in m.weights.items():
+        if not np.any(v[w > 0] > 0):
+            raise ValueError(f"sed is zero throughout band {b!r}")
+
+
+def color_term(vis, sed) -> np.ndarray:
+    """Return the atmospheric colour term (mag) of a source of SED ``sed`` in each visit row.
+
+    The extinction of the source minus that of a flat-f_nu (AB) source at the row's atmospheric state, airmass and
+    band (atmosphere_model.sed_color_term); the survey's throughput and zero points assume a flat-f_nu source, so a
+    source gives 10^(-0.4 color_term) times the electrons its natural-system magnitude implies.  The state is the
+    row's ``atm_*`` columns (a run with observatory.atm_variation) or, without them, the default state
+    (:class:`argus_sim.atmosphere_model.AtmosphereParams`), the closed-form model of ``mcdonald_physical_atm.txt``.
+    A store without the columns raised that profile to the airmass; the two give colour terms within 1.2 mmag at
+    X <= 3 (rho, 3,500 K; beta < 0.001 mmag).  A store made with another atmosphere file differs more (``pachon``:
+    1.2 mmag in rho).  ``sed`` is a callable f_nu(lambda_nm) (any normalisation) or a blackbody
+    temperature (K).  Rows sharing a state, airmass and band are computed once.
+    """
+    from ..atmosphere_model import AtmosphereParams, sed_color_term
+    from ..throughput import canonical_band
+
+    if all(k in vis.colnames for k in ATM_COLUMNS):
+        state = [_f(vis, k) for k in ATM_COLUMNS]
+    else:
+        state = [np.full(len(vis), float(v)) for v in AtmosphereParams()]
+    f = _sed_fnu(sed)
+    band = np.array([canonical_band(b) for b in np.asarray(vis["band"]).astype(str)])
+    names, bidx = np.unique(band, return_inverse=True)
+    key = np.column_stack([*state, _f(vis, "airmass"), bidx.ravel().astype(np.float64)])
+    uniq, inv = np.unique(key, axis=0, return_inverse=True)
+    inv = inv.ravel()
+    ct = sed_color_term(AtmosphereParams(*uniq[:, :5].T), uniq[:, 5], f)
+    out = np.empty(len(uniq))
+    for i, b in enumerate(names):
+        if b not in ct:
+            raise KeyError(f"no atmospheric band model for band {b!r}; it has {sorted(ct)}")
+        sel = uniq[:, 6] == i
+        out[sel] = ct[b][sel]
+    return out[inv]
+
+
+def sed_colors(sed, sed_band: str) -> dict:
+    """Natural-system colour m_b - m_sed_band of a source of SED ``sed`` above the atmosphere, per band (mag).
+
+    From :func:`argus_sim.atmosphere_model.natural_mags` (filter x QE x optics, the response of the colour term).
+    """
+    from ..atmosphere_model import natural_mags
+    from ..throughput import canonical_band
+
+    f = _sed_fnu(sed)
+    _check_sed(f)
+    m = natural_mags(f)
+    ref = canonical_band(sed_band)
+    if ref not in m:
+        raise KeyError(f"no band model for sed_band {sed_band!r}; it has {sorted(m)}")
+    return {b: float(v - m[ref]) for b, v in m.items()}
+
+
+def _sed_model(model, sed_band: str, colors: dict):
+    """Return the model in each row's band: ``model`` evaluated in ``sed_band`` plus the SED's colour."""
+    from ..throughput import canonical_band
+
+    def offset(band):
+        names, inv = np.unique(np.asarray(band).astype(str), return_inverse=True)
+        c = np.empty(len(names))
+        for i, b in enumerate(names):
+            cb = canonical_band(b)
+            if cb not in colors:
+                raise KeyError(f"no band model for band {b!r}; the SED colours have {sorted(colors)}")
+            c[i] = colors[cb]
+        return c[inv.ravel()]
+
+    if _wants_vis(model):
+
+        def wrapped(mjd, band, vis):
+            return _evaluate(model, mjd, np.full(len(mjd), sed_band), vis) + offset(band)
+
+    else:
+
+        def wrapped(mjd, band):
+            return _evaluate(model, mjd, np.full(len(mjd), sed_band), None) + offset(band)
+
+    return wrapped
+
+
+def spectrum_mags(vis, spectrum, mjd=None) -> tuple[np.ndarray, np.ndarray]:
+    """Return the natural-system magnitude and the colour term of a time-varying source in each visit row.
+
+    ``spectrum(lam_nm, mjd)`` takes wavelengths (nm, shape (n_lam,)) and times (shape (n,)) and returns f_nu
+    (erg s^-1 cm^-2 Hz^-1) of shape (n, n_lam); see :func:`sncosmo_spectrum`.  It is evaluated at ``mjd`` (default:
+    each row's mean frame time, the slot start for a 60-s slot) and integrated through the band's filter x QE x
+    optics curve, above the atmosphere (the magnitude) and through the row's atmosphere (``atm_*`` columns, or the
+    default state, as :func:`color_term`): the colour term is the difference
+    (atmosphere_model.source_mags).  A row where the source has no flux gets an infinite magnitude and colour term 0.
+    """
+    from ..atmosphere_model import AtmosphereParams, band_support, source_mags
+    from ..throughput import canonical_band
+
+    t = _f(vis, "mjd") + 0.5 * (_f(vis, "n_frames") - 1.0) * _f(vis, "exptime_s") / 86400.0 if mjd is None else mjd
+    t = np.asarray(t, np.float64)
+    if all(k in vis.colnames for k in ATM_COLUMNS):
+        state = [_f(vis, k) for k in ATM_COLUMNS]
+    else:
+        state = [np.full(len(vis), float(v)) for v in AtmosphereParams()]
+    band = np.array([canonical_band(b) for b in np.asarray(vis["band"]).astype(str)])
+    m_nat, ct = np.empty(len(vis)), np.empty(len(vis))
+    for b in np.unique(band):
+        sel = np.flatnonzero(band == b)
+        sup = band_support(b)
+        f = np.asarray(spectrum(sup.lam_nm, t[sel]), np.float64)
+        if f.shape != (len(sel), len(sup.lam_nm)):
+            raise ValueError(f"spectrum returned shape {f.shape}, not (n_times, n_lam) = {(len(sel), len(sup.lam_nm))}")
+        if not np.all(np.isfinite(f)) or np.any(f < 0):
+            raise ValueError(
+                f"spectrum must be finite and non-negative over band {b!r} ({sup.lam_nm.min():.0f}-"
+                f"{sup.lam_nm.max():.0f} nm)"
+            )
+        with np.errstate(divide="ignore", invalid="ignore"):
+            mn, ma = source_mags(AtmosphereParams(*(s[sel] for s in state)), _f(vis, "airmass")[sel], f, sup)
+        dark = ~np.isfinite(mn)
+        m_nat[sel] = np.where(dark, np.inf, mn)
+        with np.errstate(invalid="ignore"):
+            ct[sel] = np.where(dark, 0.0, ma - mn)
+    return m_nat, ct
+
+
+def sncosmo_spectrum(model):
+    """Return a ``spectrum(lam_nm, mjd)`` for :func:`inject` from an sncosmo Model (times in MJD).
+
+    sncosmo gives f_lambda (erg s^-1 cm^-2 A^-1) at observer-frame wavelengths (A); this converts to f_nu.  The
+    model is 0 outside its phase range, which inject treats as no source flux.
+    """
+
+    def spectrum(lam_nm, mjd):
+        lam_a = np.asarray(lam_nm, np.float64) * 10.0
+        order = np.argsort(lam_a)  # sncosmo needs increasing wavelengths
+        flam = np.empty((len(np.atleast_1d(mjd)), len(lam_a)))
+        flam[:, order] = np.atleast_2d(model.flux(np.atleast_1d(np.asarray(mjd, np.float64)), lam_a[order]))
+        return flam * lam_a**2 / 2.99792458e18
+
+    return spectrum
+
+
 INJECT_PASSTHROUGH = ("source", "tanseg_id", "subarray", "ratchet", "night", "slot", "frame", "n_frames")
 
 
@@ -135,6 +300,9 @@ def inject(
     cadence: str = "slot",
     nsigma: float = 5.0,
     source_poisson: bool = True,
+    sed=None,
+    sed_band: str | None = None,
+    spectrum=None,
 ) -> tbl.Table:
     """Simulate photometry of a model light curve at the visits.
 
@@ -156,32 +324,78 @@ def inject(
     normal and f = floor / (2.5 / ln 10). ``flux_err_e`` = sqrt(var + (f flux_true)^2) is the total error, so the
     pulls (flux_obs - flux_true) / flux_err are unit normal. Each output row gets the floor once; a fast slot's
     floor does not average down over its frames. The ``_ujy`` columns give the same fluxes in microjansky
-    (AB 23.9 = 1 uJy); they do not depend on exposure time or throughput, so rows can be averaged.
-    ``limit_mag`` is the row's nsigma limit, the same as ``limit_mag(vis)`` for slots.
+    (AB 23.9 = 1 uJy); they do not depend on exposure time or throughput, so rows can be averaged (with ``sed``
+    they still carry the airmass-dependent colour term).  ``limit_mag`` is the row's nsigma limit for a flat-f_nu
+    source, the same as ``limit_mag(vis)`` for slots, in the system of ``mag_obs``; in ``mag_true`` terms the
+    source's limit is ``limit_mag - color_term``.
+
+    ``model`` gives natural-system magnitudes above the atmosphere: AB magnitudes through each band's filter x QE x
+    optics, which is what the zero points (for a flat-f_nu source) convert to electrons.  For a source of known
+    spectrum, give it as ``sed`` (a callable f_nu(lambda_nm), any normalisation, or a blackbody temperature in K)
+    with ``sed_band``: the model is then evaluated in ``sed_band`` only, as the normalisation, and each row's
+    magnitude is that plus the SED's natural-system colour (:func:`sed_colors`), so the colours and the colour term
+    use the same response as the zero points.  The source's atmospheric colour term (:func:`color_term`) is applied too, at the
+    row's ``atm_*`` state (a run with observatory.atm_variation) or the default state: its electrons are scaled by
+    10^(-0.4 color_term), so ``flux_true``, ``flux_obs`` and ``mag_obs`` are what a flat-f_nu calibration would
+    report, while ``mag_true`` is the natural-system magnitude above the atmosphere.  The output then has a
+    ``color_term`` column (mag).  The SED is fixed in time: a source whose spectrum changes needs a model per band
+    (and no ``sed``).  A callable must cover the bands (300 to 1100 nm): one that interpolates a shorter table and
+    holds its end values gives wrong colours without an error.
+
+    ``spectrum`` (with ``model=None``) is a source whose spectrum changes in time, e.g. a supernova
+    (:func:`sncosmo_spectrum`): ``spectrum(lam_nm, mjd)`` gives absolute f_nu, so it sets the magnitudes itself.  It is
+    evaluated once per row, at the row's mean frame time (with ``cadence="native"`` every frame of a fast slot gets
+    its slot's value), and integrated through each row's band and atmosphere (:func:`spectrum_mags`): ``mag_true``
+    is the natural-system magnitude above the atmosphere and ``color_term`` the atmospheric colour term, as with
+    ``sed``.
+
+    Without ``sed`` every source is treated as flat in f_nu through the atmosphere: its colour term is dropped.  At
+    the default state that is -40 mmag (beta) and -7 mmag (rho) at X = 1 for a 3,500 K star, -77 and -16 at X = 2,
+    and +22 and +8 at X = 2 for a 30,000 K one.  A visit store made before the survey used the optics transmission
+    curve carries a flat-source throughput residual, the same for every SED (atmosphere_model's docstring: -2 mmag
+    at X = 1 and +11 mmag at X = 2 in beta, under 1.5 mmag in rho).
     """
     if cadence not in CADENCES:
         raise ValueError(f"cadence must be one of {CADENCES}, not {cadence!r}")
     frac_floor = float(floor) / MAG_PER_FRAC
+    dm = None
     slot_of, k, frame_mjd = _frames(vis)
-    frame_band = np.asarray(vis["band"]).astype(str)[slot_of]
-    mag_frame = _evaluate(model, frame_mjd, frame_band, lambda: _frame_table(vis, slot_of, k, frame_mjd))
+    if spectrum is not None:
+        if model is not None or sed is not None or sed_band is not None:
+            raise ValueError("inject: with spectrum, give no model, sed or sed_band (the spectrum sets the magnitudes)")
+        m_nat, dm = spectrum_mags(vis, spectrum)
+        model = None
+    elif sed is not None:
+        if sed_band is None:
+            raise ValueError("inject: with sed, give sed_band, the band of the model's magnitude")
+        model = _sed_model(model, sed_band, sed_colors(sed, sed_band))
+        dm = color_term(vis, sed)
+    elif sed_band is not None:
+        raise ValueError("inject: sed_band is only used with sed")
+    if spectrum is not None:
+        mag_frame = m_nat[slot_of]
+    else:
+        frame_band = np.asarray(vis["band"]).astype(str)[slot_of]
+        mag_frame = _evaluate(model, frame_mjd, frame_band, lambda: _frame_table(vis, slot_of, k, frame_mjd))
     if cadence == "native":
         rows = _frame_table(vis, slot_of, k, frame_mjd)
         per_mag0 = _electrons_per_mag0(rows, zeropoints)
+        src_mag0 = per_mag0 if dm is None else per_mag0 * 10.0 ** (-0.4 * dm[slot_of])
         mag_true = mag_frame
-        flux_true = per_mag0 * 10.0 ** (-0.4 * mag_true)
+        flux_true = src_mag0 * 10.0 ** (-0.4 * mag_true)
         var_stat = _f(rows, "sigma_bkg_e") ** 2 + (flux_true if source_poisson else 0.0)
         lim = limit_mag(rows, zeropoints, nsigma=nsigma, source_poisson=source_poisson, per="frame")
     else:
         rows = vis
         n = np.asarray(vis["n_frames"], dtype=np.int64)
         per_mag0 = _electrons_per_mag0(rows, zeropoints)
-        s_frame = per_mag0[slot_of] * 10.0 ** (-0.4 * mag_frame)
+        src_mag0 = per_mag0 if dm is None else per_mag0 * 10.0 ** (-0.4 * dm)
+        s_frame = src_mag0[slot_of] * 10.0 ** (-0.4 * mag_frame)
         s_sum = np.bincount(slot_of, s_frame, minlength=len(rows))
         flux_true = s_sum / n
         single = n == 1
         with np.errstate(divide="ignore"):
-            mag_true = -2.5 * np.log10(flux_true / per_mag0)
+            mag_true = -2.5 * np.log10(flux_true / src_mag0)
         mag_true[single] = mag_frame[single[slot_of]]
         var_stat = (n * _f(rows, "sigma_bkg_e") ** 2 + (s_sum if source_poisson else 0.0)) / n**2
         lim = limit_mag(rows, zeropoints, nsigma=nsigma, source_poisson=source_poisson, per="slot")
@@ -218,6 +432,8 @@ def inject(
     for name in INJECT_PASSTHROUGH:
         if name in rows.colnames:
             out[name] = rows[name]
+    if dm is not None:
+        out["color_term"] = dm[slot_of] if cadence == "native" else dm
     out.meta.update(cadence=cadence, floor=float(floor), nsigma=float(nsigma), source_poisson=bool(source_poisson))
     return out
 

@@ -118,7 +118,8 @@ class SpectralSky:
         # system_response leaves out the atmosphere transmission: the SkyCalc
         # templates already include atmospheric absorption at AM=1.2, so
         # applying it again here would double-count extinction.
-        system_response = throughput.optics[band] * throughput.filt_wav[band] * throughput.qe_wav
+        # The optics transmission curve, not its band average: the sky spectrum is far from flat in f_nu.
+        system_response = np.asarray(throughput.optics_wav, np.float64) * throughput.filt_wav[band] * throughput.qe_wav
 
         v_filt = throughput.filt_wav["V"]
 
@@ -197,8 +198,8 @@ def build_band_params(
 ) -> dict[str, dict]:
     """Build per-band throughput and sky electron-rate parameters.
 
-    The signal throughput is tabulated in airmass from the exact photon-rate integral (optics x QE x atmosphere^X
-    under the filter); callers evaluate it with :func:`signal_throughput`.  ``signal_tp_no_atm`` (X = 0) and
+    The signal throughput is tabulated in airmass from the exact photon-rate integral (optics transmission curve x QE x
+    atmosphere^X under the filter); callers evaluate it with :func:`signal_throughput`.  ``signal_tp_no_atm`` (X = 0) and
     ``atm_tp_am1`` (eta(1) / eta(0)) are its summaries, kept for logging and extinction coefficients.
 
     Parameters
@@ -222,19 +223,20 @@ def build_band_params(
     nu = np.asarray(getattr(throughputs.freq, "value", throughputs.freq), dtype=np.float64)
     qe = np.asarray(getattr(throughputs.qe_freq, "value", throughputs.qe_freq), dtype=np.float64)
     atm = np.asarray(throughputs.filt_freq.atmosphere, dtype=np.float64)
+    # The frequency grid is the wavelength grid reversed
+    optics = np.asarray(throughputs.optics_wav, dtype=np.float64)[::-1]
     for band in bands:
         if band not in throughputs.optics:
             raise ValueError(f"Band {band!r} is not loaded; available: {sorted(throughputs.optics)}")
         resp = np.asarray(throughputs.filt_freq[band], dtype=np.float64)
-        optics = float(throughputs.optics[band])
         spectral_sky = SpectralSky(throughputs, ab, band)
         band_qe = np.average(throughputs.qe_freq, weights=throughputs.filt_freq[band])
         qe_b = float(getattr(band_qe, "value", band_qe))
         # Exact signal efficiency of an AB (flat f_nu) source: detected electrons per filter-transmitted photon above
-        # the atmosphere, eta(X) = T_opt int R QE T_atm^X dnu/nu / int R dnu/nu (the photon-rate integral with the
-        # QE and atmosphere inside it, as SpectralSky integrates the sky; T_opt is the band-averaged optics
-        # efficiency).  Factorising it into separate filter-weighted means of QE and atmosphere misses their
-        # covariance across the band.  Tabulated in airmass; callers use
+        # the atmosphere, eta(X) = int R O QE T_atm^X dnu/nu / int R dnu/nu (the photon-rate integral with the
+        # optics transmission curve O, QE and atmosphere inside it, as SpectralSky integrates the sky).
+        # Factorising it into band averages (as a constant optics efficiency did before) misses their covariance
+        # across the band: 11 mmag of beta extinction at X = 2.  Tabulated in airmass; callers use
         # signal_throughput(), which divides by band_qe because depths are converted with photons = electrons /
         # band_qe against the filter-only AB zero point.
         den = _integrate(resp / nu, nu)
@@ -246,9 +248,10 @@ def build_band_params(
             "band_qe": band_qe,
             "sky": spectral_sky,
             # Effective wavelength of an AB source's detected photons at airmass 1 (nm): the photon-rate-weighted mean
-            # wavelength, c / nu weighted by R QE T_atm dnu/nu.  Sets the band's seeing (seeing_wavelength_factor).
+            # wavelength, c / nu weighted by R O QE T_atm dnu/nu.  Sets the band's seeing (seeing_wavelength_factor).
             "lambda_eff_nm": float(
-                _integrate(resp * qe * atm * (2.99792458e17 / nu) / nu, nu) / _integrate(resp * qe * atm / nu, nu)
+                _integrate(resp * optics * qe * atm * (2.99792458e17 / nu) / nu, nu)
+                / _integrate(resp * optics * qe * atm / nu, nu)
             ),
         }
     return band_params
