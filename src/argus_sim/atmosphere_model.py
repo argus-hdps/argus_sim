@@ -105,12 +105,53 @@ def _default_packed() -> dict:
     return pack_components()
 
 
-def transmission(params: AtmosphereParams, airmass, components: dict | None = None, xp=np, h2o_scaling: str = "kdist"):
+# Grid of the H2O column u = PWV X (mm) on which _h2o_table tabulates the k-distribution transmission.  Log-linear
+# interpolation on it reproduces the exact sum to < 2e-5 in transmission and < 1e-3 mmag in a band integral; columns
+# beyond it are computed exactly.
+H2O_TABLE_U = np.concatenate([[0.0], np.geomspace(1e-3, 4000.0, 512)])
+
+
+def _h2o_table(components: dict) -> np.ndarray:
+    """Return ln sum_j w_j exp(-k_j u) on (H2O_TABLE_U, component wavelength), cached in ``components``."""
+    tab = components.get("_h2o_table")
+    if tab is None:
+        k, w = np.asarray(components["h2o_k"]), np.asarray(components["h2o_w"])
+        tab = np.empty((len(H2O_TABLE_U), k.shape[0]))
+        for i, u in enumerate(H2O_TABLE_U):
+            tab[i] = np.log(np.maximum(np.exp(-k * u) @ w, 1e-300))
+        components["_h2o_table"] = tab
+    return tab
+
+
+def _h2o_kdist_tabulated(components: dict, u: np.ndarray) -> np.ndarray:
+    """K-distribution H2O transmission at columns ``u`` (shape (n,)) by interpolating :func:`_h2o_table`."""
+    tab = _h2o_table(components)
+    grid = H2O_TABLE_U
+    j = np.clip(np.searchsorted(grid, u, side="right") - 1, 0, len(grid) - 2)
+    a = ((u - grid[j]) / (grid[j + 1] - grid[j]))[:, None]
+    out = np.exp(tab[j] * (1.0 - a) + tab[j + 1] * a)
+    far = u > grid[-1]
+    if np.any(far):
+        k, w = np.asarray(components["h2o_k"]), np.asarray(components["h2o_w"])
+        out[far] = np.exp(-k * u[far][:, None, None]) @ w
+    return out
+
+
+def transmission(
+    params: AtmosphereParams,
+    airmass,
+    components: dict | None = None,
+    xp=np,
+    h2o_scaling: str = "kdist",
+    tabulated: bool = False,
+):
     """Transmission T(lam; theta, X) on the component grid, shape broadcast(params, airmass) + (n_lam,).
 
     ``components`` is a :func:`pack_components` dict (default: the bundled components, 300-1150 nm).
     ``h2o_scaling``: ``"kdist"`` (default) puts PWV X inside the k-distribution; ``"beer"`` raises the bin-mean
-    H2O transmission at PWV to X, as ``build_transmission(...) ** X`` does.
+    H2O transmission at PWV to X, as ``build_transmission(...) ** X`` does.  ``tabulated`` (numpy and kdist only)
+    interpolates the k-distribution in the column PWV X instead of summing its 19 terms (:data:`H2O_TABLE_U`), about
+    60 times faster for that term and within 1e-3 mmag of the exact sum in a band integral.
     """
     if h2o_scaling not in ("kdist", "beer"):
         raise ValueError(f"h2o_scaling must be 'kdist' or 'beer', not {h2o_scaling!r}")
@@ -129,7 +170,11 @@ def transmission(params: AtmosphereParams, airmass, components: dict | None = No
     )
     # H2O: (..., n_lam, n_g) summed over g with the weights
     k, w = xp.asarray(c["h2o_k"]), xp.asarray(c["h2o_w"])
-    if h2o_scaling == "kdist":
+    if h2o_scaling == "kdist" and tabulated and xp is np:
+        u = np.asarray(col(params.pwv_mm) * x, np.float64)
+        shape = np.broadcast_shapes(u.shape[:-1], tau.shape[:-1])
+        t_h2o = _h2o_kdist_tabulated(c, np.broadcast_to(u[..., 0], shape).ravel()).reshape(shape + (len(lam),))
+    elif h2o_scaling == "kdist":
         t_h2o = xp.exp(-k * (col(params.pwv_mm) * x)[..., None]) @ w
     else:  # floor before the log so a saturated bin has a finite (zero) derivative
         t_h2o = xp.exp(x * xp.log(xp.maximum(xp.exp(-k * col(params.pwv_mm)[..., None]) @ w, 1e-30)))
@@ -184,9 +229,9 @@ def _trapezoid(y, x, xp):
     return xp.sum(0.5 * (y[..., 1:] + y[..., :-1]) * (x[1:] - x[:-1]), axis=-1)
 
 
-def _transmission_nu(params, airmass, m: BandModel, xp, h2o_scaling):
+def _transmission_nu(params, airmass, m: BandModel, xp, h2o_scaling, tabulated: bool = False):
     """Transmission interpolated onto the throughput frequency grid, shape broadcast(params, airmass) + (n_nu,)."""
-    T = transmission(params, airmass, m.components, xp=xp, h2o_scaling=h2o_scaling)
+    T = transmission(params, airmass, m.components, xp=xp, h2o_scaling=h2o_scaling, tabulated=tabulated)
     i0 = xp.asarray(m.i0)
     w1 = xp.asarray(m.w1)
     return T[..., i0] * (1.0 - w1) + T[..., i0 + 1] * w1
@@ -392,7 +437,7 @@ def sed_color_term(
     out = {b: np.empty(len(x)) for b in m.weights}
     for s in range(0, len(x), chunk):
         sl = slice(s, s + chunk)
-        t_nu = _transmission_nu(AtmosphereParams(*(v[sl] for v in p)), x[sl], m, np, h2o_scaling)
+        t_nu = _transmission_nu(AtmosphereParams(*(v[sl] for v in p)), x[sl], m, np, h2o_scaling, tabulated=True)
         for b, w in m.weights.items():
             ext_sed = -2.5 * np.log10(_trapezoid(w * f * t_nu, m.nu, np) / _trapezoid(w * f, m.nu, np))
             ext_flat = -2.5 * np.log10(_trapezoid(w * t_nu, m.nu, np) / _trapezoid(w, m.nu, np))
@@ -427,11 +472,21 @@ class BandSupport(NamedTuple):
     model: BandModel  # a BandModel restricted to these samples, with the components cut to what they need
 
 
+@lru_cache(maxsize=8)
+def _default_band_support(band: str) -> BandSupport:
+    return _band_support(band, _default_band_model())
+
+
 def band_support(band: str, model: BandModel | None = None) -> BandSupport:
     """Return ``band``'s non-zero part of ``model``: evaluate a source's spectrum at ``lam_nm`` for :func:`source_mags`.
 
-    The atmosphere is then computed only on the component wavelengths these samples interpolate from.
+    The atmosphere is then computed only on the component wavelengths these samples interpolate from.  The result
+    for the default model is cached.
     """
+    return _default_band_support(band) if model is None else _band_support(band, model)
+
+
+def _band_support(band: str, model: BandModel | None = None) -> BandSupport:
     m = model if model is not None else _default_band_model()
     if band not in m.weights:
         raise KeyError(f"no band model for band {band!r}; it has {sorted(m.weights)}")
@@ -442,6 +497,7 @@ def band_support(band: str, model: BandModel | None = None) -> BandSupport:
     comps = {
         k: (v[lo:hi] if isinstance(v, np.ndarray) and v.ndim >= 1 and v.shape[0] == n_lam else v)
         for k, v in m.components.items()
+        if not k.startswith("_")  # cached tables (_h2o_table) are rebuilt for the cut grid
     }
     sub = BandModel(comps, m.nu[idx], m.i0[idx] - lo, m.w1[idx], {band: w[idx]})
     return BandSupport(2.99792458e17 / m.nu[idx], m.nu[idx], w[idx], sub)
@@ -473,6 +529,6 @@ def source_mags(
     m_atm = np.empty(n)
     for s in range(0, n, chunk):
         sl = slice(s, s + chunk)
-        t = _transmission_nu(AtmosphereParams(*(v[sl] for v in p)), x[sl], m, np, h2o_scaling)
+        t = _transmission_nu(AtmosphereParams(*(v[sl] for v in p)), x[sl], m, np, h2o_scaling, tabulated=True)
         m_atm[sl] = -2.5 * np.log10(_trapezoid(w * f[sl] * t, nu, np) / _trapezoid(w * t, nu, np)) - 48.60
     return m_nat, m_atm

@@ -233,3 +233,27 @@ def test_jax_grad_matches_finite_differences(model, h2o_scaling):
             gv, fd = res[name]
             assert np.isfinite(gv)
             assert gv == pytest.approx(fd, rel=1e-4, abs=1e-9), (band, name)
+
+
+def test_tabulated_h2o_matches_the_exact_k_distribution():
+    """The tabulated H2O path is within 1e-3 mmag of the exact sum in a band integral, beyond the table too."""
+    from argus_sim.atmosphere_model import _transmission_nu, _trapezoid, band_support, blackbody_fnu
+
+    rng = np.random.default_rng(3)
+    n = 64
+    p = AtmosphereParams(
+        np.full(n, 788.0),
+        rng.uniform(250, 350, n),
+        rng.uniform(0.02, 0.3, n),
+        rng.uniform(0.5, 2.5, n),
+        np.concatenate([rng.uniform(0.5, 40.0, n - 2), [300.0, 500.0]]),  # the last two columns exceed the table
+    )
+    x = np.concatenate([rng.uniform(1.0, 3.0, n - 2), [20.0, 20.0]])
+    for b in ("beta", "rho"):
+        s = band_support(b)
+        f = blackbody_fnu(2500.0)(s.lam_nm)
+        mags = []
+        for tab in (False, True):
+            t = _transmission_nu(p, x, s.model, np, "kdist", tabulated=tab)
+            mags.append(-2.5 * np.log10(_trapezoid(s.weights * f * t, s.nu, np)))
+        np.testing.assert_allclose(mags[1], mags[0], atol=1e-6)
